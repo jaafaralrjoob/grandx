@@ -26,7 +26,7 @@ import {
   Zap,
 } from "lucide-react";
 import { type User } from "@supabase/supabase-js";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { Database } from "@/lib/database.types";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
@@ -126,6 +126,15 @@ function formatTeam(
 }
 
 function getErrorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "code" in error) {
+    if (error.code === "over_email_send_rate_limit") {
+      return "تجاوز مشروع Supabase حد إرسال رسائل التأكيد مؤقتًا. انتظر تجدد الحد أو فعّل SMTP مخصّصًا من إعدادات Authentication في لوحة Supabase.";
+    }
+    if (error.code === "email_address_not_authorized") {
+      return "خدمة البريد الافتراضية في Supabase تسمح بإرسال الرسائل لأعضاء فريق المشروع فقط. فعّل SMTP مخصّصًا من إعدادات Authentication لإرسال رسائل التأكيد للمستخدمين.";
+    }
+  }
+
   if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
     return error.message;
   }
@@ -230,6 +239,7 @@ export default function Home() {
   ));
   const [formError, setFormError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -344,6 +354,8 @@ export default function Home() {
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setFormError("");
     setIsSubmitting(true);
 
@@ -418,6 +430,7 @@ export default function Home() {
     } catch (error) {
       setFormError(getErrorMessage(error));
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   }
