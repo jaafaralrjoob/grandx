@@ -25,7 +25,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { type User } from "@supabase/supabase-js";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
+import type { Database } from "@/lib/database.types";
+import { getSupabaseBrowserClient } from "@/lib/supabase";
 
 type Section = "home" | "tournaments" | "teams" | "players" | "news";
 type Tournament = {
@@ -35,6 +38,8 @@ type Tournament = {
   date: string;
   prize: string;
   players: string;
+  registeredCount: number;
+  maxParticipants: number;
   mode: string;
   category: "فردي" | "فرق";
   status: "التسجيل مفتوح" | "قريبًا" | "جارية الآن";
@@ -42,61 +47,15 @@ type Tournament = {
   mark: string;
 };
 type Modal = "signup" | "login" | "register" | "team" | null;
-
-const tournaments: Tournament[] = [
-  {
-    id: 1,
-    name: "كأس جراند إكس",
-    game: "Valorant",
-    date: "٢٠ ديسمبر، ٧:٠٠ م",
-    prize: "$1,000",
-    players: "24 / 32 فريق",
-    mode: "أونلاين",
-    category: "فرق",
-    status: "التسجيل مفتوح",
-    art: "valorant",
-    mark: "V",
-  },
-  {
-    id: 2,
-    name: "ليالي روكيت ليغ",
-    game: "Rocket League",
-    date: "٢٣ ديسمبر، ٨:٣٠ م",
-    prize: "$350",
-    players: "38 / 64 لاعب",
-    mode: "أونلاين",
-    category: "فردي",
-    status: "التسجيل مفتوح",
-    art: "rocket",
-    mark: "RL",
-  },
-  {
-    id: 3,
-    name: "ساحة الأبطال",
-    game: "League of Legends",
-    date: "٢٨ ديسمبر، ٦:٠٠ م",
-    prize: "$750",
-    players: "12 / 16 فريق",
-    mode: "أونلاين",
-    category: "فرق",
-    status: "قريبًا",
-    art: "league",
-    mark: "LoL",
-  },
-  {
-    id: 4,
-    name: "FC 25: تحدي فلسطين",
-    game: "EA SPORTS FC 25",
-    date: "٣ يناير ٢٠٢٧، ٥:٠٠ م",
-    prize: "$200",
-    players: "18 / 32 لاعب",
-    mode: "رام الله",
-    category: "فردي",
-    status: "التسجيل مفتوح",
-    art: "fc",
-    mark: "FC",
-  },
-];
+type Team = {
+  id: number;
+  name: string;
+  game: string;
+  points: string;
+  mark: string;
+  color: string;
+};
+const gameOptions = ["Valorant", "Rocket League", "League of Legends", "EA SPORTS FC 25"];
 
 const navItems: { id: Section; label: string; icon: typeof Trophy }[] = [
   { id: "home", label: "الرئيسية", icon: Sparkles },
@@ -104,12 +63,6 @@ const navItems: { id: Section; label: string; icon: typeof Trophy }[] = [
   { id: "teams", label: "الفرق", icon: UsersRound },
   { id: "players", label: "اللاعبون", icon: Crosshair },
   { id: "news", label: "الأخبار", icon: Newspaper },
-];
-
-const teams = [
-  { name: "Falcons", game: "Valorant", points: "2,840", mark: "F", color: "team-red" },
-  { name: "Jericho Wolves", game: "Rocket League", points: "2,615", mark: "JW", color: "team-blue" },
-  { name: "Nablus Knights", game: "League of Legends", points: "2,390", mark: "NK", color: "team-gold" },
 ];
 
 const stories = [
@@ -132,6 +85,52 @@ const stories = [
     art: "story-creators",
   },
 ];
+
+function formatTournament(row: Database["public"]["Tables"]["tournaments"]["Row"]): Tournament {
+  const date = new Intl.DateTimeFormat("ar-PS", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(row.starts_at));
+
+  return {
+    id: row.id,
+    name: row.name,
+    game: row.game,
+    date,
+    prize: `$${row.prize_amount.toLocaleString("en-US")}`,
+    players: `${row.registered_count} / ${row.max_participants} ${row.category === "فرق" ? "فريق" : "لاعب"}`,
+    registeredCount: row.registered_count,
+    maxParticipants: row.max_participants,
+    mode: row.mode,
+    category: row.category,
+    status: row.status,
+    art: row.art,
+    mark: row.mark,
+  };
+}
+
+function formatTeam(
+  row: Pick<Database["public"]["Tables"]["teams"]["Row"], "id" | "name" | "game" | "points">,
+): Team {
+  return {
+    id: row.id,
+    name: row.name,
+    game: row.game,
+    points: row.points.toLocaleString("en-US"),
+    mark: row.name.slice(0, 2).toUpperCase(),
+    color: "team-red",
+  };
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return "حدث خطأ غير متوقع. حاول مرة ثانية.";
+}
 
 function Logo({ onClick }: { onClick: () => void }) {
   return (
@@ -197,7 +196,7 @@ function TournamentCard({
   );
 }
 
-function TeamMark({ team, index }: { team: (typeof teams)[number]; index: number }) {
+function TeamMark({ team, index }: { team: Team; index: number }) {
   return (
     <div className="team-row">
       <span className="rank-number">{String(index + 1).padStart(2, "0")}</span>
@@ -212,6 +211,9 @@ export default function Home() {
   const [section, setSection] = useState<Section>("home");
   const [modal, setModal] = useState<Modal>(null);
   const [selectedTournament, setSelectedTournament] = useState<Tournament | null>(null);
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [user, setUser] = useState<User | null>(null);
   const [registered, setRegistered] = useState<number[]>([]);
   const [saved, setSaved] = useState<number[]>([]);
   const [query, setQuery] = useState("");
@@ -221,6 +223,81 @@ export default function Home() {
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [backendError, setBackendError] = useState(() => (
+    process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      ? ""
+      : "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY."
+  ));
+  const [formError, setFormError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+
+    async function initializeSupabase() {
+      const supabase = getSupabaseBrowserClient();
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+        setUser(session?.user ?? null);
+        if (!session) {
+          setRegistered([]);
+          setSaved([]);
+        }
+      });
+      unsubscribe = () => subscription.unsubscribe();
+
+      const [sessionResult, tournamentResult, teamResult] = await Promise.all([
+        supabase.auth.getSession(),
+        supabase.from("tournaments").select("*").order("starts_at", { ascending: true }),
+        supabase.from("teams").select("id,name,game,points").order("points", { ascending: false }).order("created_at", { ascending: true }),
+      ]);
+      if (sessionResult.error) throw sessionResult.error;
+      if (tournamentResult.error) throw tournamentResult.error;
+      if (teamResult.error) throw teamResult.error;
+      if (active) {
+        setUser(sessionResult.data.session?.user ?? null);
+        setTournaments(tournamentResult.data.map(formatTournament));
+        setTeams(teamResult.data.map(formatTeam));
+        setBackendError("");
+      }
+    }
+
+    void initializeSupabase().catch((error: unknown) => {
+      if (active) setBackendError(getErrorMessage(error));
+    });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!user) return;
+
+    async function loadUserData() {
+      const supabase = getSupabaseBrowserClient();
+      const [registrationResult, savedResult] = await Promise.all([
+        supabase.from("tournament_registrations").select("tournament_id"),
+        supabase.from("saved_tournaments").select("tournament_id"),
+      ]);
+      if (registrationResult.error) throw registrationResult.error;
+      if (savedResult.error) throw savedResult.error;
+      if (active) {
+        setRegistered(registrationResult.data.map((row) => row.tournament_id));
+        setSaved(savedResult.data.map((row) => row.tournament_id));
+      }
+    }
+
+    void loadUserData().catch((error: unknown) => {
+      if (active) setBackendError(getErrorMessage(error));
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const visibleTournaments = useMemo(() => {
     const filtered = tournaments.filter((tournament) => {
@@ -232,7 +309,7 @@ export default function Home() {
     return sortByPrize
       ? filtered.sort((a, b) => Number(b.prize.replace(/[^0-9]/g, "")) - Number(a.prize.replace(/[^0-9]/g, "")))
       : filtered;
-  }, [filter, gameFilter, query, sortByPrize]);
+  }, [filter, gameFilter, query, sortByPrize, tournaments]);
 
   function showToast(message: string) {
     setToast(message);
@@ -244,27 +321,115 @@ export default function Home() {
     setModal("register");
   }
 
-  function toggleSaved(tournament: Tournament) {
-    const wasSaved = saved.includes(tournament.id);
-    setSaved((current) => wasSaved ? current.filter((id) => id !== tournament.id) : [...current, tournament.id]);
-    showToast(wasSaved ? "أزلنا البطولة من المحفوظات." : "حفظنا البطولة في قائمتك.");
-  }
-
-  function submitForm(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (modal === "register" && selectedTournament) {
-      setRegistered((current) => [...new Set([...current, selectedTournament.id])]);
-      setModal(null);
-      showToast(`تم إرسال طلبك إلى «${selectedTournament.name}» بنجاح.`);
+  async function toggleSaved(tournament: Tournament) {
+    if (!user) {
+      setModal("login");
+      showToast("سجّل دخولك لحفظ البطولات.");
       return;
     }
-    const message = modal === "team"
-      ? "تم حفظ فريقك التجريبي. اربط قاعدة بيانات لتفعيل إنشاء الفرق."
-      : modal === "login"
-        ? "واجهة الدخول جاهزة — أضف مزود المصادقة لتفعيل الحسابات."
-        : "أهلًا بك في جراند إكس! اربط مزود المصادقة لتفعيل الحساب.";
-    setModal(null);
-    showToast(message);
+
+    const wasSaved = saved.includes(tournament.id);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const result = wasSaved
+        ? await supabase.from("saved_tournaments").delete().eq("tournament_id", tournament.id).eq("user_id", user.id)
+        : await supabase.from("saved_tournaments").insert({ tournament_id: tournament.id, user_id: user.id });
+      if (result.error) throw result.error;
+      setSaved((current) => wasSaved ? current.filter((id) => id !== tournament.id) : [...current, tournament.id]);
+      showToast(wasSaved ? "أزلنا البطولة من المحفوظات." : "حفظنا البطولة في قائمتك.");
+    } catch (error) {
+      showToast(getErrorMessage(error));
+    }
+  }
+
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFormError("");
+    setIsSubmitting(true);
+
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const formData = new FormData(event.currentTarget);
+
+      if (modal === "signup" || modal === "login") {
+        const email = String(formData.get("email") ?? "");
+        const password = String(formData.get("password") ?? "");
+        if (modal === "signup") {
+          const displayName = String(formData.get("displayName") ?? "");
+          const { data, error } = await supabase.auth.signUp({
+            email,
+            password,
+            options: { data: { display_name: displayName } },
+          });
+          if (error) throw error;
+          setModal(null);
+          showToast(data.session ? "أهلًا بك في جراند إكس!" : "تحقق من بريدك الإلكتروني لتأكيد حسابك.");
+        } else {
+          const { error } = await supabase.auth.signInWithPassword({ email, password });
+          if (error) throw error;
+          setModal(null);
+          showToast("تم تسجيل دخولك بنجاح.");
+        }
+        return;
+      }
+
+      if (modal === "register" && selectedTournament) {
+        if (!user) {
+          setModal("login");
+          showToast("سجّل دخولك أولًا لإكمال التسجيل.");
+          return;
+        }
+        const { error } = await supabase.from("tournament_registrations").insert({
+          tournament_id: selectedTournament.id,
+          user_id: user.id,
+        });
+        if (error) throw error;
+        setRegistered((current) => [...new Set([...current, selectedTournament.id])]);
+        setTournaments((current) => current.map((tournament) => {
+          if (tournament.id !== selectedTournament.id) return tournament;
+          const registeredCount = tournament.registeredCount + 1;
+          return {
+            ...tournament,
+            registeredCount,
+            players: `${registeredCount} / ${tournament.maxParticipants} ${tournament.category === "فرق" ? "فريق" : "لاعب"}`,
+          };
+        }));
+        setModal(null);
+        showToast(`تم تسجيلك في «${selectedTournament.name}» بنجاح.`);
+        return;
+      }
+
+      if (modal === "team") {
+        if (!user) {
+          setModal("login");
+          showToast("سجّل دخولك أولًا لإنشاء فريق.");
+          return;
+        }
+        const { data, error } = await supabase.from("teams").insert({
+          name: String(formData.get("teamName") ?? ""),
+          game: String(formData.get("game") ?? ""),
+          owner_id: user.id,
+        }).select("id,name,game,points").single();
+        if (error) throw error;
+        setTeams((current) => [...current, formatTeam(data)].sort((a, b) => Number(b.points.replace(/,/g, "")) - Number(a.points.replace(/,/g, ""))));
+        setModal(null);
+        showToast("تم إنشاء فريقك وحفظه.");
+      }
+    } catch (error) {
+      setFormError(getErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function signOut() {
+    try {
+      const { error } = await getSupabaseBrowserClient().auth.signOut();
+      if (error) throw error;
+      showToast("تم تسجيل خروجك.");
+    } catch (error) {
+      showToast(getErrorMessage(error));
+    }
   }
 
   function changeSection(next: Section) {
@@ -287,7 +452,7 @@ export default function Home() {
     <div className="site-shell" dir="rtl">
       <div className="announcement">
         <span className="announcement-dot" />
-        <span>معاينة تجريبية — <strong>بيانات البطولات والملفات للتوضيح فقط</strong></span>
+        <span>{backendError ? <strong role="alert">{backendError}</strong> : <>الأخبار وملفات اللاعبين المعروضة هنا <strong>محتوى تجريبي</strong></>}</span>
         <ArrowDownLeft size={14} />
       </div>
 
@@ -316,8 +481,8 @@ export default function Home() {
               <span className="notification-count">2</span>
             </button>
             <span className="header-divider" />
-            <button className="login-button" onClick={() => setModal("login")}>تسجيل الدخول</button>
-            <button className="header-join" onClick={() => setModal("signup")}>انضم إلى المجتمع <ArrowUpLeft size={15} /></button>
+            <button className="login-button" onClick={() => user ? void signOut() : setModal("login")}>{user ? "تسجيل الخروج" : "تسجيل الدخول"}</button>
+            <button className="header-join" onClick={() => user ? showToast(user.email ?? "أنت مسجل الدخول.") : setModal("signup")}>{user ? "حسابك" : "انضم إلى المجتمع"} <ArrowUpLeft size={15} /></button>
           </div>
           {notificationOpen && (
             <div className="notification-popover">
@@ -386,12 +551,13 @@ export default function Home() {
                 </div>
 
                 <div className="section-heading teams-heading">
-                  <div><span className="section-kicker section-kicker-purple">معاينة تجريبية</span><h2>الفرق المتصدرة</h2><p>الترتيب الفعلي يظهر بعد انطلاق البطولات.</p></div>
+                  <div><span className="section-kicker section-kicker-purple">من المجتمع</span><h2>الفرق المتصدرة</h2><p>الفرق المنشأة في جراند إكس.</p></div>
                   <button className="view-all" onClick={() => changeSection("teams")}>اكتشف الفرق <ArrowLeft size={15} /></button>
                 </div>
                 <section className="team-leaderboard">
                   <div className="leaderboard-head"><span>الترتيب</span><span>الفريق</span><span>النقاط</span></div>
-                  {teams.map((team, index) => <TeamMark key={team.name} team={team} index={index} />)}
+                  {teams.slice(0, 3).map((team, index) => <TeamMark key={team.id} team={team} index={index} />)}
+                  {teams.length === 0 && <p className="empty-team-state">لا توجد فرق بعد. أنشئ فريقك وابدأ.</p>}
                   <button className="leaderboard-link" onClick={() => changeSection("teams")}>شاهد ترتيب جميع الفرق <ArrowLeft size={14} /></button>
                 </section>
               </div>
@@ -449,15 +615,15 @@ export default function Home() {
           <section className="directory-page">
             <div className="directory-hero">
               <div><span className="eyebrow"><span className="eyebrow-spark"><Trophy size={12} /></span> حان وقت المنافسة</span><h1>كل بطولة،<br /><span>فرصة جديدة.</span></h1><p>اكتشف بطولات الألعاب في فلسطين. اختر لعبتك، سجّل، ونافس على المجد.</p></div>
-              <div className="directory-metric"><span className="metric-icon"><Trophy size={21} /></span><strong>قريبًا</strong><span>بطولات قادمة</span><i>تابع الإطلاق الأول</i></div>
+              <div className="directory-metric"><span className="metric-icon"><Trophy size={21} /></span><strong>{tournaments.length}</strong><span>بطولات منشورة</span><i>تُحدّث مباشرة</i></div>
             </div>
             <div className="directory-toolbar">
               <label className="search-field"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ابحث عن بطولة أو لعبة..." /><kbd>⌘ K</kbd></label>
               <div className="filter-group">{["الكل", "فردي", "فرق"].map((item) => <button key={item} className={`filter-chip ${filter === item ? "filter-active" : ""}`} onClick={() => setFilter(item)}>{item}</button>)}</div>
               <label className="filter-select"><select aria-label="تصفية حسب اللعبة" value={gameFilter} onChange={(event) => setGameFilter(event.target.value)}><option value="all">كل الألعاب</option>{[...new Set(tournaments.map((tournament) => tournament.game))].map((game) => <option key={game} value={game}>{game}</option>)}</select><ChevronDown size={15} /></label>
             </div>
-            <div className="section-heading directory-heading"><div><span className="section-kicker"><span className="live-dot" /> تقويم المنافسات</span><h2>البطولات المتاحة</h2><p>{visibleTournaments.length} بطولات في المعاينة التجريبية</p></div><button className="sort-button" onClick={() => setSortByPrize(!sortByPrize)}><span>ترتيب حسب</span><strong>{sortByPrize ? "أعلى جائزة" : "الأقرب موعدًا"}</strong><ChevronDown size={14} /></button></div>
-            {visibleTournaments.length ? <div className="tournament-grid directory-tournament-grid">{visibleTournaments.map((tournament) => <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />)}</div> : <div className="empty-state"><Search size={24} /><strong>ما لقينا بطولات بهذا الاسم</strong><span>جرّب البحث بكلمة ثانية أو غيّر الفلتر.</span><button onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("all"); }}>امسح البحث</button></div>}
+            <div className="section-heading directory-heading"><div><span className="section-kicker"><span className="live-dot" /> تقويم المنافسات</span><h2>البطولات المتاحة</h2><p>{visibleTournaments.length} بطولات متاحة</p></div><button className="sort-button" onClick={() => setSortByPrize(!sortByPrize)}><span>ترتيب حسب</span><strong>{sortByPrize ? "أعلى جائزة" : "الأقرب موعدًا"}</strong><ChevronDown size={14} /></button></div>
+            {visibleTournaments.length ? <div className="tournament-grid directory-tournament-grid">{visibleTournaments.map((tournament) => <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />)}</div> : <div className="empty-state"><Search size={24} /><strong>{tournaments.length ? "ما لقينا بطولات بهذا الاسم" : "لا توجد بطولات منشورة بعد"}</strong><span>{tournaments.length ? "جرّب البحث بكلمة ثانية أو غيّر الفلتر." : "ستظهر البطولات هنا بعد إضافتها إلى قاعدة البيانات."}</span>{tournaments.length > 0 && <button onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("all"); }}>امسح البحث</button>}</div>}
             <div className="organizer-banner"><span className="organizer-icon"><Swords size={19} /></span><span><strong>هل تنظم بطولة؟</strong><small>خلّ مجتمع جراند إكس ينافس فيها.</small></span><button onClick={() => showToast("قريبًا: أدوات تنظيم البطولات.")}>قدّم بطولتك <ArrowUpLeft size={15} /></button></div>
           </section>
         )}
@@ -466,10 +632,10 @@ export default function Home() {
           <section className="directory-page">
             <div className="directory-hero teams-hero">
               <div><span className="eyebrow"><span className="eyebrow-spark"><UsersRound size={12} /></span> القوة في الفريق</span><h1>معًا نلعب.<br /><span>معًا نفوز.</span></h1><p>تعرّف على الفرق التي تصنع المشهد، أو أسّس فريقك وابدأ رحلتك.</p><div className="hero-actions"><button className="primary-button" onClick={() => setModal("team")}>أنشئ فريقك <ArrowUpLeft size={16} /></button><button className="text-button" onClick={() => showToast("قريبًا: طلبات الانضمام للفرق.")}>اعثر على فريق <UsersRound size={15} /></button></div></div>
-              <div className="directory-metric"><span className="metric-icon metric-purple"><UsersRound size={21} /></span><strong>قريبًا</strong><span>مجتمع الفرق</span><i>انضم عند الإطلاق</i></div>
+              <div className="directory-metric"><span className="metric-icon metric-purple"><UsersRound size={21} /></span><strong>{teams.length}</strong><span>فرق مسجلة</span><i>تُحدّث مباشرة</i></div>
             </div>
-            <div className="section-heading directory-heading"><div><span className="section-kicker section-kicker-purple">معاينة تجريبية</span><h2>الفرق المتصدرة</h2><p>الترتيب الفعلي يظهر بعد بدء البطولات.</p></div><button className="sort-button"><span>اللعبة</span><strong>جميع الألعاب</strong><ChevronDown size={14} /></button></div>
-            <section className="team-directory-list">{teams.concat([{ name: "Gaza Ghosts", game: "EA SPORTS FC 25", points: "2,145", mark: "GG", color: "team-green" }, { name: "Ramallah Rebels", game: "Valorant", points: "1,980", mark: "RR", color: "team-violet" }]).map((team, index) => <TeamMark key={team.name} team={team} index={index} />)}</section>
+            <div className="section-heading directory-heading"><div><span className="section-kicker section-kicker-purple">من المجتمع</span><h2>الفرق المسجلة</h2><p>أنشئ فريقًا ليظهر في دليل المجتمع.</p></div><button className="sort-button"><span>اللعبة</span><strong>جميع الألعاب</strong><ChevronDown size={14} /></button></div>
+            <section className="team-directory-list">{teams.length ? teams.map((team, index) => <TeamMark key={team.id} team={team} index={index} />) : <p className="empty-team-state">لا توجد فرق بعد. سجّل الدخول وأنشئ فريقك.</p>}</section>
           </section>
         )}
 
@@ -507,12 +673,16 @@ export default function Home() {
             <h2 id="modal-title">{modal === "register" ? "سجّل في البطولة" : modal === "team" ? "أنشئ فريقك" : modal === "login" ? "مرحبًا بعودتك" : "مكانك في الساحة"}</h2>
             <p>{modal === "register" ? `أرسل طلبك للمشاركة في ${selectedTournament?.name}.` : modal === "team" ? "كوّن فريقك وابدأ المنافسة باسمكم." : modal === "login" ? "سجّل دخولك وارجع لمجتمعك." : "أنشئ ملفك واكتشف عالم الألعاب في فلسطين."}</p>
             <form className="modal-form" onSubmit={submitForm}>
-              {modal === "team" ? <label>اسم الفريق<input required placeholder="مثال: القدس فالكونز" /></label> : <label>{modal === "login" ? "البريد الإلكتروني" : "الاسم"}<input required type={modal === "login" ? "email" : "text"} placeholder={modal === "login" ? "you@example.com" : "كيف ينادونك؟"} /></label>}
-              {modal !== "team" && <label>{modal === "login" ? "كلمة المرور" : "البريد الإلكتروني"}<input required type={modal === "login" ? "password" : "email"} placeholder={modal === "login" ? "••••••••" : "you@example.com"} /></label>}
+              {modal === "team" && <label>اسم الفريق<input name="teamName" required placeholder="مثال: القدس فالكونز" /></label>}
+              {modal === "team" && <label>اللعبة<select name="game" required defaultValue="Valorant">{gameOptions.map((game) => <option key={game} value={game}>{game}</option>)}</select></label>}
+              {modal === "signup" && <label>الاسم<input name="displayName" required placeholder="كيف ينادونك؟" /></label>}
+              {(modal === "signup" || modal === "login") && <label>البريد الإلكتروني<input name="email" required type="email" placeholder="you@example.com" /></label>}
+              {(modal === "signup" || modal === "login") && <label>كلمة المرور<input name="password" required minLength={8} type="password" placeholder="٨ أحرف على الأقل" /></label>}
               {modal === "register" && <label className="checkbox-line"><input required type="checkbox" /> أوافق على قواعد البطولة وشروط المشاركة.</label>}
-              <button className="primary-button modal-submit" type="submit">{modal === "register" ? "تأكيد التسجيل" : modal === "team" ? "أنشئ الفريق" : modal === "login" ? "تسجيل الدخول" : "أنشئ حسابي"} <ArrowUpLeft size={16} /></button>
+              {formError && <p className="form-error" role="alert">{formError}</p>}
+              <button className="primary-button modal-submit" type="submit" disabled={isSubmitting}>{isSubmitting ? "جارٍ الحفظ..." : modal === "register" ? "تأكيد التسجيل" : modal === "team" ? "أنشئ الفريق" : modal === "login" ? "تسجيل الدخول" : "أنشئ حسابي"} <ArrowUpLeft size={16} /></button>
             </form>
-            <span className="modal-demo-note"><Shield size={12} /> نموذج تجريبي — يلزم ربط خدمة الحسابات لتفعيل البيانات.</span>
+            <span className="modal-demo-note"><Shield size={12} /> تُحفظ الحسابات والبطولات والفرق بأمان عبر Supabase.</span>
           </section>
         </div>
       )}
