@@ -22,7 +22,6 @@ import {
   Trophy,
   UsersRound,
   X,
-  Zap,
 } from "lucide-react";
 import { type User } from "@supabase/supabase-js";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -568,7 +567,6 @@ export default function Home() {
     news: "الأخبار والمجتمع",
   };
   const unreadNotificationCount = notifications.filter((notification) => !notification.is_read).length;
-  const featuredTournament = tournaments.find((tournament) => tournament.status === "التسجيل مفتوح") ?? tournaments[0];
 
   async function toggleNotifications() {
     const opening = !notificationOpen;
@@ -589,11 +587,13 @@ export default function Home() {
 
   return (
     <div className="site-shell" dir="rtl">
-      <div className="announcement">
-        <span className="announcement-dot" />
-        <span>{backendError ? <strong role="alert">{backendError}</strong> : <>مجتمع الألعاب الفلسطيني <strong>في مكان واحد</strong></>}</span>
-        <ArrowDownLeft size={14} />
-      </div>
+      {backendError && (
+        <div className="announcement" role="alert">
+          <span className="announcement-dot" />
+          <strong>{backendError}</strong>
+          <ArrowDownLeft size={14} />
+        </div>
+      )}
 
       <header className="site-header">
         <div className="header-inner">
@@ -621,7 +621,7 @@ export default function Home() {
             </button>
             <span className="header-divider" />
             <button className="login-button" onClick={() => user ? void signOut() : setModal("login")}>{user ? "تسجيل الخروج" : "تسجيل الدخول"}</button>
-            <button className="header-join" onClick={() => user ? router.push("/dashboard") : setModal("signup")}>{user ? "لوحة اللاعب" : "انضم إلى المجتمع"} <ArrowUpLeft size={15} /></button>
+            <button className="header-join" onClick={() => user ? router.push("/dashboard") : changeSection("tournaments")}>{user ? "لوحة اللاعب" : "Join a tournament"} <ArrowUpLeft size={15} /></button>
           </div>
           {notificationOpen && (
             <div className="notification-popover">
@@ -640,48 +640,39 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="page-wrap">
+      <main className={`page-wrap ${section === "home" ? "home-page-wrap" : ""}`}>
         <div className="breadcrumb"><span>جراند إكس</span><ChevronLeft size={13} /><strong>{sectionTitle[section]}</strong></div>
 
         {section === "home" && (
           <>
             <section className="hero-panel">
-              <div className="hero-copy">
-                <span className="eyebrow"><span className="eyebrow-spark"><Zap size={12} fill="currentColor" /></span> البيت الرقمي للألعاب في فلسطين</span>
-                <h1>المنافسة تبدأ<br /><span>من مجتمعنا.</span></h1>
-                <p>بطولات منظّمة، فرق تبحث عن لاعبين، وملفات تعرّف الناس عليك. كل ما يخص مجتمع الألعاب الفلسطيني في مكان واحد.</p>
+              <div className="hero-copy" dir="ltr" lang="en">
+                <span className="eyebrow hero-launch">LAUNCHED IN 2026</span>
+                <h1>Palestine&apos;s home of <span>competitive gaming</span></h1>
+                <p>Join tournaments, train at GX Academy and meet the community at live events. Solo or with your team.</p>
                 <div className="hero-actions">
-                  <button className="primary-button" onClick={() => setModal("signup")}>أنشئ حسابك <ArrowUpLeft size={17} /></button>
-                  <button className="text-button" onClick={() => changeSection("tournaments")}>تصفّح البطولات <ArrowLeft size={15} /></button>
-                </div>
-              </div>
-              <div className="hero-visual">
-                <div className="hero-feature-card">
-                  {featuredTournament ? (
-                    <>
-                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">البطولة القادمة</span></div>
-                      <span className="feature-game">{featuredTournament.game} · {featuredTournament.mode}</span>
-                      <strong>{featuredTournament.name}</strong>
-                      <div className="feature-card-bottom"><span><small>{featuredTournament.date}</small><b>{featuredTournament.prize}</b></span><span className="feature-entry">{featuredTournament.status === "التسجيل مفتوح" && <span className="live-dot" />}{featuredTournament.status}</span></div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">تقويم البطولات</span></div>
-                      <span className="feature-game">GRANDX / PALESTINE</span>
-                      <strong>تابع موعد بطولتك القادمة</strong>
-                      <div className="feature-card-bottom"><span><small>البطولات المنشورة</small><b>{initialDataLoading ? "…" : tournaments.length.toLocaleString("ar-PS")}</b></span><button className="feature-entry feature-entry-button" onClick={() => changeSection("tournaments")}>عرض التقويم <ArrowUpLeft size={13} /></button></div>
-                    </>
-                  )}
+                  <button className="primary-button" onClick={() => changeSection("tournaments")}>Join a tournament <ArrowUpLeft size={17} /></button>
                 </div>
               </div>
             </section>
 
-            <div className="pillar-strip">
-              <div className="pillar-intro"><span className="mini-kicker">كل ما تحتاجه للعب المنظّم</span><strong>من لاعب إلى منظم — مكانك هنا.</strong></div>
-              <div className="pillar"><span className="pillar-icon icon-orange"><Trophy size={16} /></span><span><strong>البطولات</strong><small>مواعيد وتسجيل واضح</small></span></div>
-              <div className="pillar"><span className="pillar-icon icon-purple"><UsersRound size={16} /></span><span><strong>الفرق</strong><small>تعرّف وانضم</small></span></div>
-              <div className="pillar"><span className="pillar-icon icon-green"><Crosshair size={16} /></span><span><strong>ملف اللاعب</strong><small>إنجازاتك واهتماماتك</small></span></div>
-              <span className="pillar-stamp"><Shield size={15} /> من فلسطين</span>
+            <div className="pillar-strip" aria-label="Explore GrandX" lang="en">
+              <div className="pillar-intro"><span className="mini-kicker">EXPLORE GRANDX</span><strong>Play. Train. Meet.</strong></div>
+              <button className="pillar pillar-link" onClick={() => changeSection("tournaments")}>
+                <span className="pillar-icon"><Trophy size={18} /></span>
+                <span><strong>Competitions</strong><small>Join tournaments</small></span>
+                <ArrowUpLeft size={16} />
+              </button>
+              <a className="pillar pillar-link" href="https://grandxpal.com/academy" target="_blank" rel="noreferrer">
+                <span className="pillar-icon"><Crosshair size={18} /></span>
+                <span><strong>GX Academy</strong><small>Train to compete</small></span>
+                <ArrowUpLeft size={16} />
+              </a>
+              <a className="pillar pillar-link" href="https://grandxpal.com/event" target="_blank" rel="noreferrer">
+                <span className="pillar-icon"><UsersRound size={18} /></span>
+                <span><strong>Live events</strong><small>Meet the community</small></span>
+                <ArrowUpLeft size={16} />
+              </a>
             </div>
 
             <section className="content-grid home-grid">
@@ -755,7 +746,6 @@ export default function Home() {
                 </div> : <div className="empty-state"><Newspaper size={24} /><strong>لا توجد أخبار منشورة بعد</strong><span>ستظهر هنا الأخبار والمقالات بعد اعتمادها من فريق المحتوى.</span></div>}
             </section>
 
-            <section className="partners-strip"><span>منصة مستقلة لمجتمع الألعاب الفلسطيني</span><span>بطولات · فرق · لاعبين</span></section>
           </>
         )}
 

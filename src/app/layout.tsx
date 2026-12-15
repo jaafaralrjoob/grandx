@@ -2,13 +2,13 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "GrandX — البيت الرقمي للألعاب في فلسطين",
+  title: "GrandX — Palestine's home of competitive gaming",
   description:
-    "اكتشف بطولات الألعاب، انضم إلى فريقك، وابنِ هويتك في مجتمع الألعاب والرياضات الإلكترونية الفلسطيني.",
+    "Join tournaments, train at GX Academy and meet the community at live events. Solo or with your team.",
   applicationName: "GrandX",
   openGraph: {
-    title: "GrandX — اللعب يجمعنا",
-    description: "منصة واحدة تجمع مجتمع الألعاب والرياضات الإلكترونية في فلسطين.",
+    title: "GrandX — Palestine's home of competitive gaming",
+    description: "Join tournaments, train at GX Academy and meet the community at live events.",
     locale: "ar_PS",
     type: "website",
   },
