@@ -220,7 +220,8 @@ function TournamentDetailsContent() {
   if (error && !tournament) return <PortalShell title="تعذر تحميل البطولة"><div className="dashboard-alert dashboard-alert-error" role="alert">{error}</div><Link href="/tournaments">العودة إلى البطولات</Link></PortalShell>;
   if (!tournament) return <PortalShell title="البطولة غير متاحة"><p>البطولة غير موجودة أو لم تُنشر بعد.</p><Link href="/tournaments">العودة إلى البطولات</Link></PortalShell>;
 
-  const prize = tournament.prize_description || `${tournament.prize_amount.toLocaleString("ar-PS")} ج.م`;
+  const prize = tournament.prize_description
+    || (tournament.prize_amount > 0 ? `${tournament.prize_amount.toLocaleString("ar-PS")} دولار أمريكي` : "الجوائز قيد الإعلان");
 
   return (
     <PortalShell title={tournament.name} subtitle={<Link href="/tournaments">العودة إلى البطولات</Link>}>

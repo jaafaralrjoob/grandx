@@ -4,7 +4,6 @@ import {
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpLeft,
-  ArrowUpRight,
   Bell,
   CalendarDays,
   Check,
@@ -226,6 +225,7 @@ export default function Home() {
   const [modal, setModal] = useState<Modal>(null);
   const [selectedTournament, setSelectedTournament] = useState<Tournament | null>(null);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [initialDataLoading, setInitialDataLoading] = useState(true);
   const [teams, setTeams] = useState<Team[]>([]);
   const [userTeams, setUserTeams] = useState<Team[]>([]);
   const [players, setPlayers] = useState<PublicProfile[]>([]);
@@ -291,6 +291,8 @@ export default function Home() {
 
     void initializeSupabase().catch((error: unknown) => {
       if (active) setBackendError(getErrorMessage(error));
+    }).finally(() => {
+      if (active) setInitialDataLoading(false);
     });
 
     return () => {
@@ -646,50 +648,40 @@ export default function Home() {
             <section className="hero-panel">
               <div className="hero-copy">
                 <span className="eyebrow"><span className="eyebrow-spark"><Zap size={12} fill="currentColor" /></span> البيت الرقمي للألعاب في فلسطين</span>
-                <h1>اللعب يجمعنا.<br /><span>والمجد ينتظر.</span></h1>
-                <p>منصتك للبطولات، الفرق، واللاعبين. كل مجتمع الألعاب الفلسطيني — في مكان واحد.</p>
+                <h1>المنافسة تبدأ<br /><span>من مجتمعنا.</span></h1>
+                <p>بطولات منظّمة، فرق تبحث عن لاعبين، وملفات تعرّف الناس عليك. كل ما يخص مجتمع الألعاب الفلسطيني في مكان واحد.</p>
                 <div className="hero-actions">
-                  <button className="primary-button" onClick={() => setModal("signup")}>ابدأ رحلتك <ArrowUpLeft size={17} /></button>
-                  <button className="text-button" onClick={() => changeSection("tournaments")}><span className="play-circle">▶</span> استكشف البطولات</button>
-                </div>
-                <div className="hero-social-proof">
-                  <div className="avatar-stack"><span className="avatar avatar-one">س</span><span className="avatar avatar-two">م</span><span className="avatar avatar-three">ع</span><span className="avatar avatar-four">+</span></div>
-                  <span><strong>كن من أوائل المنضمين</strong><small>أنشئ ملفك وابدأ رحلتك</small></span>
+                  <button className="primary-button" onClick={() => setModal("signup")}>أنشئ حسابك <ArrowUpLeft size={17} /></button>
+                  <button className="text-button" onClick={() => changeSection("tournaments")}>تصفّح البطولات <ArrowLeft size={15} /></button>
                 </div>
               </div>
               <div className="hero-visual">
-                <div className="hero-glow" />
-                <div className="hero-grid-pattern" />
-                <div className="hero-crosshair"><Crosshair size={202} strokeWidth={0.65} /></div>
-                <span className="hero-tag tag-top">مجتمع الألعاب الفلسطيني</span>
-                <span className="hero-tag tag-bottom">من فلسطين <i /> إلى العالم</span>
                 <div className="hero-feature-card">
                   {featuredTournament ? (
                     <>
-                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">بطولة على الساحة</span><span className="feature-more">•••</span></div>
+                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">البطولة القادمة</span></div>
                       <span className="feature-game">{featuredTournament.game} · {featuredTournament.mode}</span>
                       <strong>{featuredTournament.name}</strong>
-                      <div className="feature-card-bottom"><span><small>قيمة الجائزة</small><b>{featuredTournament.prize}</b></span><span className="feature-entry">{featuredTournament.status === "التسجيل مفتوح" && <span className="live-dot" />}{featuredTournament.status}</span></div>
+                      <div className="feature-card-bottom"><span><small>{featuredTournament.date}</small><b>{featuredTournament.prize}</b></span><span className="feature-entry">{featuredTournament.status === "التسجيل مفتوح" && <span className="live-dot" />}{featuredTournament.status}</span></div>
                     </>
                   ) : (
                     <>
-                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">بطولات GrandX</span></div>
-                      <span className="feature-game">فرصتك القادمة للمنافسة</span>
-                      <strong>لا توجد بطولة منشورة بعد</strong>
-                      <div className="feature-card-bottom"><span><small>تابع الإعلانات</small><b>قريبًا</b></span><button className="feature-entry feature-entry-button" onClick={() => changeSection("tournaments")}>استكشف البطولات <ArrowUpLeft size={13} /></button></div>
+                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">تقويم البطولات</span></div>
+                      <span className="feature-game">GRANDX / PALESTINE</span>
+                      <strong>تابع موعد بطولتك القادمة</strong>
+                      <div className="feature-card-bottom"><span><small>البطولات المنشورة</small><b>{initialDataLoading ? "…" : tournaments.length.toLocaleString("ar-PS")}</b></span><button className="feature-entry feature-entry-button" onClick={() => changeSection("tournaments")}>عرض التقويم <ArrowUpLeft size={13} /></button></div>
                     </>
                   )}
                 </div>
-                <div className="hero-number">01<span>—</span></div>
               </div>
             </section>
 
             <div className="pillar-strip">
-              <div className="pillar-intro"><span className="mini-kicker">أكثر من مجرد لعبة</span><strong>مساحتك. ملعبك. مجتمعك.</strong></div>
-              <div className="pillar"><span className="pillar-icon icon-orange"><Trophy size={16} /></span><span><strong>نافس</strong><small>بطولات وجوائز</small></span></div>
-              <div className="pillar"><span className="pillar-icon icon-purple"><UsersRound size={16} /></span><span><strong>انتمِ</strong><small>فرق ومجتمع</small></span></div>
-              <div className="pillar"><span className="pillar-icon icon-green"><Crosshair size={16} /></span><span><strong>تألّق</strong><small>هوية وإنجازات</small></span></div>
-              <span className="pillar-stamp"><Shield size={15} /> MADE IN PALESTINE</span>
+              <div className="pillar-intro"><span className="mini-kicker">كل ما تحتاجه للعب المنظّم</span><strong>من لاعب إلى منظم — مكانك هنا.</strong></div>
+              <div className="pillar"><span className="pillar-icon icon-orange"><Trophy size={16} /></span><span><strong>البطولات</strong><small>مواعيد وتسجيل واضح</small></span></div>
+              <div className="pillar"><span className="pillar-icon icon-purple"><UsersRound size={16} /></span><span><strong>الفرق</strong><small>تعرّف وانضم</small></span></div>
+              <div className="pillar"><span className="pillar-icon icon-green"><Crosshair size={16} /></span><span><strong>ملف اللاعب</strong><small>إنجازاتك واهتماماتك</small></span></div>
+              <span className="pillar-stamp"><Shield size={15} /> من فلسطين</span>
             </div>
 
             <section className="content-grid home-grid">
@@ -698,7 +690,9 @@ export default function Home() {
                   <div><span className="section-kicker"><span className="live-dot" /> على الساحة</span><h2>بطولات قادمة</h2><p>فرصتك القادمة لتثبت نفسك. اختر ساحتك وابدأ.</p></div>
                   <button className="view-all" onClick={() => changeSection("tournaments")}>كل البطولات <ArrowLeft size={15} /></button>
                 </div>
-                {tournaments.length ? (
+                {initialDataLoading ? (
+                  <div className="empty-state"><strong>جارٍ تحميل البطولات...</strong></div>
+                ) : tournaments.length ? (
                   <div className="tournament-grid home-tournament-grid">
                     {tournaments.slice(0, 3).map((tournament) => (
                       <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />
@@ -715,20 +709,21 @@ export default function Home() {
                 <section className="team-leaderboard">
                   <div className="leaderboard-head"><span>الترتيب</span><span>الفريق</span><span>النقاط</span></div>
                   {teams.slice(0, 3).map((team, index) => <TeamMark key={team.id} team={team} index={index} />)}
-                  {teams.length === 0 && <p className="empty-team-state">لا توجد فرق بعد. أنشئ فريقك وابدأ.</p>}
+                  {teams.length === 0 && <p className="empty-team-state">{initialDataLoading ? "جارٍ تحميل الفرق..." : "لا توجد فرق بعد. أنشئ فريقك وابدأ."}</p>}
                   <button className="leaderboard-link" onClick={() => changeSection("teams")}>شاهد ترتيب جميع الفرق <ArrowLeft size={14} /></button>
                 </section>
               </div>
 
               <aside className="right-rail">
                 <section className="community-card">
-                  <div className="community-card-heading"><span className="online-indicator"><i /> المجتمع الآن</span><span className="tiny-dots">•••</span></div>
-                  <div className="community-count community-coming-soon">قريبًا</div>
-                  <p>مجتمع الألعاب في طور البناء</p>
-                  <div className="community-progress"><span><i /><i /><i /><i /><i /></span><strong>الإطلاق الأول</strong></div>
-                  <div className="chart-caption"><span>من فلسطين إلى العالم</span><span className="growth-label">قريبًا</span></div>
+                  <div className="community-card-heading"><span className="section-kicker">على المنصة</span></div>
+                  <div className="community-stats">
+                    <span><strong>{initialDataLoading ? "…" : tournaments.length.toLocaleString("ar-PS")}</strong><small>بطولات منشورة</small></span>
+                    <span><strong>{initialDataLoading ? "…" : teams.length.toLocaleString("ar-PS")}</strong><small>فرق مسجّلة</small></span>
+                  </div>
+                  <p>أرقام تتحدّث مع نمو مجتمع GrandX.</p>
                   <div className="community-divider" />
-                  <div className="live-activity"><span className="activity-pulse" /><span><strong>مكانك محفوظ</strong><small>كن من أوائل المنضمين</small></span><ArrowUpRight size={16} /></div>
+                  <div className="community-next-step"><strong>خطوتك التالية</strong><span>اختر لعبة أو ابحث عن فريق.</span><button onClick={() => changeSection("tournaments")}>عرض البطولات <ArrowLeft size={14} /></button></div>
                 </section>
 
                 <section className="games-card">
@@ -738,14 +733,6 @@ export default function Home() {
                   <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("League of Legends"); setSection("tournaments"); }}><span className="game-thumb game-league">LoL</span><span><strong>League of Legends</strong><small>استكشف البطولات</small></span><ChevronLeft size={16} /></button>
                 </section>
 
-                <section className="join-card">
-                  <span className="join-card-orbit" />
-                  <span className="join-card-icon"><Sparkles size={17} /></span>
-                  <span className="join-card-kicker">خطوتك الأولى</span>
-                  <h3>مكانك محفوظ<br />في الساحة.</h3>
-                  <p>أنشئ ملفك، اعثر على فريق، وابدأ المنافسة.</p>
-                  <button onClick={() => setModal("signup")}>أنشئ ملفك مجانًا <ArrowUpLeft size={15} /></button>
-                </section>
               </aside>
             </section>
 
@@ -754,7 +741,7 @@ export default function Home() {
                 <div><span className="section-kicker section-kicker-purple">من نبض المجتمع</span><h2>آخر الأخبار والقصص</h2></div>
                 <button className="view-all" onClick={() => changeSection("news")}>كل الأخبار <ArrowLeft size={15} /></button>
               </div>
-                {articles.length ? <div className="news-grid">
+                {initialDataLoading ? <div className="empty-state"><strong>جارٍ تحميل الأخبار...</strong></div> : articles.length ? <div className="news-grid">
                   {articles.slice(0, 3).map((article, index) => (
                     <Link key={article.id} className="news-card" href={`/news/${encodeURIComponent(article.slug)}`}>
                       <span className={`news-art ${["story-community", "story-tournament", "story-creators"][index % 3]}`}>
@@ -768,7 +755,7 @@ export default function Home() {
                 </div> : <div className="empty-state"><Newspaper size={24} /><strong>لا توجد أخبار منشورة بعد</strong><span>ستظهر هنا الأخبار والمقالات بعد اعتمادها من فريق المحتوى.</span></div>}
             </section>
 
-            <section className="partners-strip"><span>مجتمعنا يمتد عبر</span><div className="partner-word">الأندية</div><i /><div className="partner-word partner-university">الجامعات</div><i /><div className="partner-word partner-arab">صنّاع المحتوى</div><i /><div className="partner-word partner-telecom">اللاعبين</div><span className="partners-note">التعاونات المستقبلية <ArrowUpLeft size={13} /></span></section>
+            <section className="partners-strip"><span>منصة مستقلة لمجتمع الألعاب الفلسطيني</span><span>بطولات · فرق · لاعبين</span></section>
           </>
         )}
 
