@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { type User } from "@supabase/supabase-js";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { Database } from "@/lib/database.types";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
@@ -217,6 +218,7 @@ function TeamMark({ team, index }: { team: Team; index: number }) {
 }
 
 export default function Home() {
+  const router = useRouter();
   const [section, setSection] = useState<Section>("home");
   const [modal, setModal] = useState<Modal>(null);
   const [selectedTournament, setSelectedTournament] = useState<Tournament | null>(null);
@@ -380,7 +382,7 @@ export default function Home() {
           const { error } = await supabase.auth.signInWithPassword({ email, password });
           if (error) throw error;
           setModal(null);
-          showToast("تم تسجيل دخولك بنجاح.");
+          router.push("/dashboard");
         }
         return;
       }
@@ -407,7 +409,26 @@ export default function Home() {
           };
         }));
         setModal(null);
-        showToast(`تم تسجيلك في «${selectedTournament.name}» بنجاح.`);
+        let emailWarning = "";
+        try {
+          const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          const token = sessionData.session?.access_token;
+          if (!token) throw new Error("تعذر التحقق من جلستك لإرسال البريد.");
+          const response = await fetch("/api/notifications/email", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ action: "tournament_registration", tournamentId: selectedTournament.id }),
+          });
+          const result = await response.json() as { error?: string; skipped?: boolean };
+          if (!response.ok) emailWarning = ` تعذر إرسال تأكيد البريد: ${result.error ?? "تحقق من إعدادات البريد."}`;
+        } catch (emailError) {
+          emailWarning = ` تعذر إرسال تأكيد البريد: ${getErrorMessage(emailError)}`;
+        }
+        showToast(`تم تسجيلك في «${selectedTournament.name}» بنجاح.${emailWarning}`);
         return;
       }
 
@@ -495,7 +516,7 @@ export default function Home() {
             </button>
             <span className="header-divider" />
             <button className="login-button" onClick={() => user ? void signOut() : setModal("login")}>{user ? "تسجيل الخروج" : "تسجيل الدخول"}</button>
-            <button className="header-join" onClick={() => user ? showToast(user.email ?? "أنت مسجل الدخول.") : setModal("signup")}>{user ? "حسابك" : "انضم إلى المجتمع"} <ArrowUpLeft size={15} /></button>
+            <button className="header-join" onClick={() => user ? router.push("/dashboard") : setModal("signup")}>{user ? "لوحة اللاعب" : "انضم إلى المجتمع"} <ArrowUpLeft size={15} /></button>
           </div>
           {notificationOpen && (
             <div className="notification-popover">
