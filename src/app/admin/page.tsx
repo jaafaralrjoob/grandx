@@ -37,6 +37,16 @@ type RankedStat = { name: string; count: number };
 type AdminAnalytics = { newUsers30d: number; popularGames: RankedStat[]; topCities: RankedStat[] };
 
 const tournamentStatuses: Tournament["status"][] = ["التسجيل مفتوح", "قريبًا", "جارية الآن"];
+const adminSections = [
+  { id: "overview", label: "لوحة التحكم", icon: LayoutDashboard },
+  { id: "tournaments", label: "البطولات", icon: Trophy },
+  { id: "registrations", label: "التسجيلات", icon: UsersRound },
+  { id: "results", label: "النتائج والتحديثات", icon: CheckCircle2 },
+  { id: "content", label: "الأخبار والمقالات", icon: Plus },
+  { id: "reports", label: "البلاغات", icon: Shield },
+  { id: "announcements", label: "البريد والإعلانات", icon: Mail },
+  { id: "activity", label: "سجل النشاط", icon: Bell },
+];
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "تعذر إكمال العملية. حاول مرة أخرى.";
@@ -92,6 +102,7 @@ export default function AdminDashboard() {
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [activeAdminSection, setActiveAdminSection] = useState("overview");
 
   useEffect(() => {
     let active = true;
@@ -192,6 +203,23 @@ export default function AdminDashboard() {
     void loadParticipants();
     return () => { active = false; };
   }, [role, selectedTournamentId]);
+
+  useEffect(() => {
+    if (loading || !role) return;
+    const observer = new IntersectionObserver((entries) => {
+      const currentSection = entries
+        .filter((entry) => entry.isIntersecting)
+        .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+      if (currentSection) setActiveAdminSection(currentSection.target.id);
+    }, { rootMargin: "-15% 0px -70% 0px", threshold: 0.1 });
+
+    for (const section of adminSections) {
+      const element = document.getElementById(section.id);
+      if (element) observer.observe(element);
+    }
+
+    return () => observer.disconnect();
+  }, [loading, role]);
 
   const visibleTournaments = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
@@ -521,18 +549,30 @@ export default function AdminDashboard() {
     <main className="admin-page" dir="rtl">
       <aside className="admin-sidebar">
         <Link className="dashboard-brand admin-brand" href="/"><span>G<span>X</span></span><b>GRAND<span>X</span></b></Link>
-        <div className="admin-sidebar-label">إدارة المنصة</div>
-        <a className="admin-side-link admin-side-active" href="#overview"><LayoutDashboard size={17} /> لوحة التحكم</a>
-        <a className="admin-side-link" href="#tournaments"><Trophy size={17} /> البطولات</a>
-        <a className="admin-side-link" href="#registrations"><UsersRound size={17} /> التسجيلات</a>
-        <a className="admin-side-link" href="#announcements"><Mail size={17} /> إشعارات البريد</a>
-        <a className="admin-side-link" href="#activity"><Bell size={17} /> سجل النشاط</a>
+        <div className="admin-sidebar-label">مساحة العمل</div>
+        <nav className="admin-sidebar-nav" aria-label="أقسام الإدارة">
+          {adminSections.map((section) => {
+            const Icon = section.icon;
+            const isActive = activeAdminSection === section.id;
+            return (
+              <a
+                className={`admin-side-link ${isActive ? "admin-side-active" : ""}`}
+                href={`#${section.id}`}
+                key={section.id}
+                aria-current={isActive ? "location" : undefined}
+                onClick={() => setActiveAdminSection(section.id)}
+              >
+                <Icon size={17} />{section.label}
+              </a>
+            );
+          })}
+        </nav>
         <div className="admin-sidebar-bottom"><Shield size={16} /><span><strong>{role === "super_admin" ? "مسؤول أعلى" : "مسؤول"}</strong><small>صلاحية موثقة</small></span></div>
       </aside>
 
       <div className="admin-main">
         <header className="admin-header">
-          <div className="admin-header-title"><span>إدارة GrandX</span><strong>لوحة التحكم الإدارية</strong></div>
+          <div className="admin-header-title"><span>إدارة GrandX</span><strong>{adminSections.find((section) => section.id === activeAdminSection)?.label ?? "لوحة التحكم"}</strong></div>
           <div className="admin-header-actions">
             <Link href="/dashboard" className="admin-user-link">لوحة اللاعب <ArrowUpLeft size={14} /></Link>
             <span className="admin-account-label">{user.email}</span>

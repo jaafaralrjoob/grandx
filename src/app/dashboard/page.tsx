@@ -347,8 +347,11 @@ export default function PlayerDashboard() {
       <header className="dashboard-topbar">
         <Link className="dashboard-brand" href="/" aria-label="GrandX الرئيسية"><span>G<span>X</span></span><b>GRAND<span>X</span></b></Link>
         <nav className="dashboard-topnav" aria-label="التنقل بين اللوحات">
-          <Link className="dashboard-nav-link dashboard-nav-active" href="/dashboard">لوحة اللاعب</Link>
-          <Link className="dashboard-nav-link" href="/">الموقع</Link>
+          <Link className="dashboard-nav-link dashboard-nav-active" href="/dashboard" aria-current="page">لوحتي</Link>
+          <Link className="dashboard-nav-link" href="/tournaments">البطولات</Link>
+          <Link className="dashboard-nav-link" href="/teams">الفرق</Link>
+          <Link className="dashboard-nav-link" href="/players">اللاعبون</Link>
+          <Link className="dashboard-nav-link" href="/news">الأخبار</Link>
         </nav>
         <div className="dashboard-account">
           <span className="dashboard-user-avatar">{displayName.slice(0, 1).toUpperCase()}</span>
