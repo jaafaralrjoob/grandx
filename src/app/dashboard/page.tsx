@@ -29,8 +29,11 @@ type Preferences = Database["public"]["Tables"]["notification_preferences"]["Row
 type Tournament = Database["public"]["Tables"]["tournaments"]["Row"];
 type Registration = Database["public"]["Tables"]["tournament_registrations"]["Row"];
 type Team = Pick<Database["public"]["Tables"]["teams"]["Row"], "id" | "name" | "game" | "points">;
+type TeamInvitation = Database["public"]["Tables"]["team_invitations"]["Row"];
+type IncomingInvitation = { invitation: TeamInvitation; team: Team | null };
+type Notification = Database["public"]["Tables"]["notifications"]["Row"];
 
-const gameOptions = ["Valorant", "Rocket League", "League of Legends", "EA SPORTS FC 25"];
+const gameOptions = ["Valorant", "PUBG MOBILE", "Counter-Strike 2", "League of Legends", "EA SPORTS FC 25", "Call of Duty", "Mobile Legends", "Free Fire", "Dota 2", "Minecraft", "Rocket League"];
 const defaultPreferences: Omit<Preferences, "user_id" | "updated_at"> = {
   email_enabled: false,
   tournament_updates: true,
@@ -55,6 +58,9 @@ export default function PlayerDashboard() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [invitations, setInvitations] = useState<IncomingInvitation[]>([]);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [respondingInvitation, setRespondingInvitation] = useState<number | null>(null);
   const [savedCount, setSavedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState<number | null>(null);
@@ -82,22 +88,36 @@ export default function PlayerDashboard() {
           preferenceResult,
           tournamentResult,
           registrationResult,
-          teamResult,
+          membershipResult,
+          invitationResult,
+          notificationResult,
           savedResult,
         ] = await Promise.all([
-          supabase.from("profiles").select("*").eq("id", currentUser.id).maybeSingle(),
+          supabase.rpc("get_my_profile").maybeSingle(),
           supabase.from("notification_preferences").select("*").eq("user_id", currentUser.id).maybeSingle(),
           supabase.from("tournaments").select("*").order("starts_at", { ascending: true }),
           supabase.from("tournament_registrations").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }),
-          supabase.rpc("get_my_teams"),
+          supabase.from("team_members").select("team_id").eq("user_id", currentUser.id).eq("status", "active"),
+          supabase.from("team_invitations").select("*").eq("invited_user_id", currentUser.id).eq("status", "pending").order("created_at", { ascending: false }),
+          supabase.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }).limit(10),
           supabase.from("saved_tournaments").select("tournament_id").eq("user_id", currentUser.id),
         ]);
         if (profileResult.error) throw profileResult.error;
         if (preferenceResult.error) throw preferenceResult.error;
         if (tournamentResult.error) throw tournamentResult.error;
         if (registrationResult.error) throw registrationResult.error;
-        if (teamResult.error) throw teamResult.error;
+        if (membershipResult.error) throw membershipResult.error;
+        if (invitationResult.error) throw invitationResult.error;
+        if (notificationResult.error) throw notificationResult.error;
         if (savedResult.error) throw savedResult.error;
+        const memberTeamIds = membershipResult.data.map((membership) => membership.team_id);
+        const relatedTeamIds = [...new Set([...memberTeamIds, ...invitationResult.data.map((invitation) => invitation.team_id)])];
+        let relatedTeams: Team[] = [];
+        if (relatedTeamIds.length) {
+          const teamResult = await supabase.from("teams").select("id,name,game,points").in("id", relatedTeamIds);
+          if (teamResult.error) throw teamResult.error;
+          relatedTeams = teamResult.data;
+        }
         if (!active) return;
 
         setProfile(profileResult.data);
@@ -105,7 +125,10 @@ export default function PlayerDashboard() {
         setEmailOptIn(preferenceResult.data?.email_enabled ?? false);
         setTournaments(tournamentResult.data);
         setRegistrations(registrationResult.data);
-        setTeams(teamResult.data);
+        const teamById = new Map(relatedTeams.map((team) => [team.id, team]));
+        setTeams(memberTeamIds.map((teamId) => teamById.get(teamId)).filter((team): team is Team => Boolean(team)));
+        setInvitations(invitationResult.data.map((invitation) => ({ invitation, team: teamById.get(invitation.team_id) ?? null })));
+        setNotifications(notificationResult.data);
         setSavedCount(savedResult.data.length);
         setCurrentTime(Date.now());
       } catch (loadError) {
@@ -125,13 +148,22 @@ export default function PlayerDashboard() {
   const favoriteGames = profile?.favorite_games ?? [];
   const profileCompletion = useMemo(() => {
     if (!profile) return 0;
-    const completed = [
-      Boolean(profile.display_name.trim()),
-      Boolean(profile.username.trim()),
-      Boolean(profile.city.trim()),
-      profile.favorite_games.length > 0,
-    ].filter(Boolean).length;
-    return Math.round((completed / 4) * 100);
+    const socialLinks = profile.social_links;
+    const hasSocialLinks = Boolean(
+      socialLinks
+      && typeof socialLinks === "object"
+      && !Array.isArray(socialLinks)
+      && Object.values(socialLinks).some((value) => typeof value === "string" && value.trim()),
+    );
+    return (
+      (profile.avatar_url ? 15 : 0)
+      + (profile.favorite_games.length ? 20 : 0)
+      + (profile.skill_level ? 15 : 0)
+      + (profile.interests.length ? 15 : 0)
+      + (profile.bio.trim() ? 15 : 0)
+      + (hasSocialLinks ? 10 : 0)
+      + (profile.city.trim() && profile.account_type ? 10 : 0)
+    );
   }, [profile]);
   const upcomingTournaments = useMemo(
     () => currentTime === null ? [] : tournaments.filter((tournament) => new Date(tournament.starts_at).getTime() >= currentTime).slice(0, 3),
@@ -153,10 +185,16 @@ export default function PlayerDashboard() {
     setError("");
     setMessage("");
     const formData = new FormData(event.currentTarget);
+    const username = String(formData.get("username") ?? "").trim().replace(/^@/, "");
+    if (!/^[A-Za-z0-9_]{3,30}$/.test(username)) {
+      setError("اسم المستخدم يجب أن يتكون من 3 إلى 30 حرفًا أو رقمًا أو شرطة سفلية.");
+      setSavingProfile(false);
+      return;
+    }
     const nextProfile = {
       id: user.id,
       display_name: String(formData.get("display_name") ?? "").trim(),
-      username: String(formData.get("username") ?? "").trim().replace(/^@/, ""),
+      username,
       city: String(formData.get("city") ?? "").trim(),
       favorite_games: formData.getAll("favorite_games").map(String),
       updated_at: new Date().toISOString(),
@@ -193,12 +231,18 @@ export default function PlayerDashboard() {
       updated_at: new Date().toISOString(),
     };
     try {
-      const { data, error: saveError } = await getSupabaseBrowserClient()
+      const supabase = getSupabaseBrowserClient();
+      const { data, error: saveError } = await supabase
         .from("notification_preferences")
         .upsert(nextPreferences)
         .select("*")
         .single();
       if (saveError) throw saveError;
+      const { error: consentError } = await supabase
+        .from("profiles")
+        .update({ marketing_consent: nextPreferences.email_enabled && nextPreferences.announcements })
+        .eq("id", user.id);
+      if (consentError) throw consentError;
       setPreferences(data);
       setEmailOptIn(data.email_enabled);
       setMessage("تم تحديث تفضيلات الإشعارات.");
@@ -247,6 +291,39 @@ export default function PlayerDashboard() {
     else router.push("/");
   }
 
+  async function respondToInvitation(item: IncomingInvitation, accept: boolean) {
+    setRespondingInvitation(item.invitation.id);
+    setError("");
+    setMessage("");
+    try {
+      const { error: responseError } = await getSupabaseBrowserClient().rpc("respond_to_team_invitation", {
+        p_invitation_id: item.invitation.id,
+        p_accept: accept,
+      });
+      if (responseError) throw responseError;
+      setInvitations((current) => current.filter(({ invitation }) => invitation.id !== item.invitation.id));
+      const invitedTeam = item.team;
+      if (accept && invitedTeam) setTeams((current) => current.some((team) => team.id === invitedTeam.id) ? current : [...current, invitedTeam]);
+      setMessage(accept ? `انضممت إلى فريق ${item.team?.name ?? ""}.` : "تم رفض دعوة الفريق.");
+    } catch (responseError) {
+      setError(getErrorMessage(responseError));
+    } finally {
+      setRespondingInvitation(null);
+    }
+  }
+
+  async function markNotificationRead(notification: Notification) {
+    if (notification.is_read) return;
+    const { error: readError } = await getSupabaseBrowserClient().rpc("mark_notifications_read", {
+      p_notification_ids: [notification.id],
+    });
+    if (readError) {
+      setError(getErrorMessage(readError));
+      return;
+    }
+    setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, is_read: true } : item));
+  }
+
   if (loading) {
     return <main className="dashboard-loading" dir="rtl"><LoaderCircle className="loading-spinner" size={25} /> جارٍ تحميل لوحة التحكم...</main>;
   }
@@ -288,8 +365,8 @@ export default function PlayerDashboard() {
           <h1>أهلًا بعودتك، <span>{displayName}</span></h1>
           <p>تابع بطولاتك، طوّر ملفك، وخلك قريب من كل جديد في الساحة.</p>
           <div className="welcome-actions">
-            <Link className="dashboard-primary" href="/#tournaments">استكشف البطولات <ArrowUpLeft size={15} /></Link>
-            <a className="dashboard-quiet-action" href="#profile">أكمل ملفك الشخصي <ChevronLeft size={15} /></a>
+            <Link className="dashboard-primary" href="/tournaments">استكشف البطولات <ArrowUpLeft size={15} /></Link>
+            <Link className="dashboard-quiet-action" href="/onboarding">أكمل ملفك الشخصي <ChevronLeft size={15} /></Link>
           </div>
           <div className="welcome-rank"><span><Shield size={16} /></span><small>عضو مجتمع</small><strong>GrandX Player</strong></div>
         </section>
@@ -334,7 +411,7 @@ export default function PlayerDashboard() {
             <section className="dashboard-panel">
               <div className="dashboard-panel-heading">
                 <div><span className="dashboard-kicker">منافساتك القادمة</span><h2>بطولات مقترحة لك</h2><p>الأقرب موعدًا من البطولات المتاحة في GrandX.</p></div>
-                <Link className="dashboard-inline-link" href="/">كل البطولات <ArrowUpLeft size={14} /></Link>
+                <Link className="dashboard-inline-link" href="/tournaments">كل البطولات <ArrowUpLeft size={14} /></Link>
               </div>
               {upcomingTournaments.length ? (
                 <div className="dashboard-tournament-list">
@@ -370,7 +447,7 @@ export default function PlayerDashboard() {
                   ))}
                 </div>
               ) : (
-                <div className="dashboard-empty-state"><CalendarDays size={21} /><strong>بداية رحلتك هنا</strong><span>سجّل في بطولة لتظهر مشاركاتك ونشاطاتك القادمة.</span><Link href="/">تصفّح البطولات <ArrowUpLeft size={14} /></Link></div>
+                <div className="dashboard-empty-state"><CalendarDays size={21} /><strong>بداية رحلتك هنا</strong><span>سجّل في بطولة لتظهر مشاركاتك ونشاطاتك القادمة.</span><Link href="/tournaments">تصفّح البطولات <ArrowUpLeft size={14} /></Link></div>
               )}
             </section>
           </div>
@@ -381,7 +458,7 @@ export default function PlayerDashboard() {
               <span className="dashboard-profile-name">{displayName}</span>
               <span className="dashboard-profile-handle">{profile?.username ? `@${profile.username}` : "أضف اسم المستخدم إلى ملفك"}</span>
               <span className="dashboard-profile-location">{profile?.city || "أضف مدينتك"} <span>·</span> {emailEnabledLabel(preferences)}</span>
-              <a className="dashboard-secondary-action" href="#profile">تحديث ملفك <ArrowUpLeft size={14} /></a>
+              <Link className="dashboard-secondary-action" href="/onboarding">استكمل الإعداد <ArrowUpLeft size={14} /></Link>
             </section>
 
             <section className="dashboard-panel dashboard-notification-panel" id="notifications">
@@ -420,8 +497,30 @@ export default function PlayerDashboard() {
             <section className="dashboard-panel dashboard-team-panel">
               <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">مجتمعك</span><h2>فرقك</h2></div><UsersRound size={18} className="dashboard-heading-icon" /></div>
               {teams.length ? teams.map((team) => <div className="dashboard-team-row" key={team.id}><span>{team.name.slice(0, 2).toUpperCase()}</span><strong>{team.name}</strong><small>{team.game}</small></div>) : <div className="dashboard-empty-compact">لم تنضم أو تنشئ فريقًا بعد.</div>}
-              <Link className="dashboard-secondary-action dashboard-full-button" href="/">اكتشف الفرق <ArrowUpLeft size={14} /></Link>
+              <Link className="dashboard-secondary-action dashboard-full-button" href="/teams">اكتشف الفرق <ArrowUpLeft size={14} /></Link>
             </section>
+
+            <section className="dashboard-panel" id="platform-notifications">
+              <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">تنبيهات الحساب</span><h2>إشعارات المنصة</h2></div><Bell size={18} className="dashboard-heading-icon" /></div>
+              {notifications.length ? <div className="dashboard-platform-notifications">{notifications.map((notification) => <article className={notification.is_read ? "is-read" : ""} key={notification.id}>
+                <span><strong>{notification.title}</strong><small>{notification.body}</small><time>{new Intl.DateTimeFormat("ar-PS", { dateStyle: "medium" }).format(new Date(notification.created_at))}</time></span>
+                {!notification.is_read && <button className="dashboard-quiet-action" type="button" onClick={() => void markNotificationRead(notification)}>تمييز كمقروء</button>}
+              </article>)}</div> : <div className="dashboard-empty-compact">لا توجد إشعارات جديدة.</div>}
+            </section>
+
+            {invitations.length > 0 && <section className="dashboard-panel">
+              <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">دعوات الفرق</span><h2>بانتظار ردّك ({invitations.length})</h2></div><UsersRound size={18} className="dashboard-heading-icon" /></div>
+              <div className="dashboard-invitation-list">
+                {invitations.map((item) => <article className="dashboard-invitation" key={item.invitation.id}>
+                  <span><strong>{item.team?.name ?? "دعوة فريق"}</strong><small>{item.team?.game ?? "فريق في مجتمع GrandX"}</small></span>
+                  {item.team && <Link href={`/teams/${item.team.id}`}>التفاصيل</Link>}
+                  <div>
+                    <button className="dashboard-primary" type="button" onClick={() => void respondToInvitation(item, true)} disabled={respondingInvitation === item.invitation.id}>{respondingInvitation === item.invitation.id ? "جارٍ..." : "قبول"}</button>
+                    <button className="dashboard-secondary-action" type="button" onClick={() => void respondToInvitation(item, false)} disabled={respondingInvitation === item.invitation.id}>رفض</button>
+                  </div>
+                </article>)}
+              </div>
+            </section>}
           </aside>
         </div>
 

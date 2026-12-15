@@ -28,6 +28,8 @@ import {
 import { type User } from "@supabase/supabase-js";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import Image from "next/image";
 import type { Database } from "@/lib/database.types";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
@@ -43,20 +45,26 @@ type Tournament = {
   maxParticipants: number;
   mode: string;
   category: "فردي" | "فرق";
-  status: "التسجيل مفتوح" | "قريبًا" | "جارية الآن";
+  status: Database["public"]["Tables"]["tournaments"]["Row"]["status"];
   art: string;
   mark: string;
 };
 type Modal = "signup" | "login" | "register" | "team" | null;
-type Team = {
-  id: number;
-  name: string;
-  game: string;
-  points: string;
-  mark: string;
-  color: string;
-};
+type Team = Pick<Database["public"]["Tables"]["teams"]["Row"], "id" | "name" | "game" | "points" | "slug" | "tag" | "city" | "accepting_members">;
+type PublicProfile = Pick<Database["public"]["Tables"]["profiles"]["Row"], "id" | "display_name" | "username" | "city" | "favorite_games" | "account_type" | "skill_level" | "avatar_url">;
+type Article = Pick<Database["public"]["Tables"]["articles"]["Row"], "id" | "title" | "slug" | "cover_image" | "category" | "body" | "published_at">;
+type Notification = Database["public"]["Tables"]["notifications"]["Row"];
 const gameOptions = ["Valorant", "Rocket League", "League of Legends", "EA SPORTS FC 25"];
+const accountTypeOptions = [
+  ["player", "لاعب"],
+  ["streamer", "ستريمر / صانع محتوى"],
+  ["developer", "مطور ألعاب"],
+  ["designer", "مصمم"],
+  ["organizer", "منظم بطولات"],
+  ["company", "شركة / متجر"],
+  ["university", "جامعة / مؤسسة"],
+] as const;
+const palestinianCities = ["رام الله", "القدس", "الخليل", "نابلس", "جنين", "طولكرم", "قلقيلية", "بيت لحم", "غزة", "أخرى"];
 
 const navItems: { id: Section; label: string; icon: typeof Trophy }[] = [
   { id: "home", label: "الرئيسية", icon: Sparkles },
@@ -64,27 +72,6 @@ const navItems: { id: Section; label: string; icon: typeof Trophy }[] = [
   { id: "teams", label: "الفرق", icon: UsersRound },
   { id: "players", label: "اللاعبون", icon: Crosshair },
   { id: "news", label: "الأخبار", icon: Newspaper },
-];
-
-const stories = [
-  {
-    tag: "من المجتمع",
-    title: "مشهد الألعاب التنافسية في فلسطين يكبر — وهذه مجرد البداية",
-    time: "منذ ساعتين",
-    art: "story-community",
-  },
-  {
-    tag: "البطولات",
-    title: "كل ما تحتاج معرفته عن كأس جراند إكس القادم",
-    time: "منذ ٥ ساعات",
-    art: "story-tournament",
-  },
-  {
-    tag: "فرص",
-    title: "نبحث عن المواهب: انضم إلى مجتمع صناع الألعاب",
-    time: "أمس",
-    art: "story-creators",
-  },
 ];
 
 function formatTournament(row: Database["public"]["Tables"]["tournaments"]["Row"]): Tournament {
@@ -114,20 +101,36 @@ function formatTournament(row: Database["public"]["Tables"]["tournaments"]["Row"
 }
 
 function formatTeam(
-  row: Pick<Database["public"]["Tables"]["teams"]["Row"], "id" | "name" | "game" | "points">,
+  row: Team,
 ): Team {
   return {
     id: row.id,
     name: row.name,
     game: row.game,
-    points: row.points.toLocaleString("en-US"),
-    mark: row.name.slice(0, 2).toUpperCase(),
-    color: "team-red",
+    points: row.points,
+    slug: row.slug,
+    tag: row.tag,
+    city: row.city,
+    accepting_members: row.accepting_members,
   };
+}
+
+function formatRelativeDate(value: string | null): string {
+  if (!value) return "جديد";
+  const days = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 86_400_000));
+  if (days === 0) return "اليوم";
+  if (days === 1) return "أمس";
+  return `منذ ${days} أيام`;
 }
 
 function getErrorMessage(error: unknown): string {
   if (error && typeof error === "object" && "code" in error) {
+    if (error.code === "terms_required" || ("message" in error && typeof error.message === "string" && error.message.includes("terms_required"))) {
+      return "يجب الموافقة على الشروط وسياسة الخصوصية لإنشاء الحساب.";
+    }
+    if (error.code === "23505") {
+      return "اسم المستخدم مستخدم بالفعل. اختر اسمًا آخر.";
+    }
     if (error.code === "over_email_send_rate_limit") {
       return "تجاوز مشروع Supabase حد إرسال رسائل التأكيد مؤقتًا. انتظر تجدد الحد أو فعّل SMTP مخصّصًا من إعدادات Authentication في لوحة Supabase.";
     }
@@ -182,7 +185,7 @@ function TournamentCard({
         <div className="tournament-title-row">
           <div>
             <span className="game-name">{tournament.game}</span>
-            <h3>{tournament.name}</h3>
+            <h3><Link href={`/tournaments/${tournament.id}`}>{tournament.name}</Link></h3>
           </div>
           <span className="prize-value">{tournament.prize}</span>
         </div>
@@ -195,10 +198,10 @@ function TournamentCard({
           <button
             className={`small-cta ${isRegistered ? "small-cta-done" : ""}`}
             onClick={() => onRegister(tournament)}
-            disabled={tournament.status === "قريبًا" || isRegistered}
+            disabled={tournament.status !== "التسجيل مفتوح" || isRegistered}
           >
-            {isRegistered ? <><Check size={14} /> تم التسجيل</> : tournament.status === "قريبًا" ? "قريبًا" : "سجّل الآن"}
-            {!isRegistered && tournament.status !== "قريبًا" && <ArrowUpLeft size={14} />}
+            {isRegistered ? <><Check size={14} /> تم إرسال الطلب</> : tournament.status !== "التسجيل مفتوح" ? tournament.status : "سجّل الآن"}
+            {!isRegistered && tournament.status === "التسجيل مفتوح" && <ArrowUpLeft size={14} />}
           </button>
         </div>
       </div>
@@ -210,9 +213,9 @@ function TeamMark({ team, index }: { team: Team; index: number }) {
   return (
     <div className="team-row">
       <span className="rank-number">{String(index + 1).padStart(2, "0")}</span>
-      <span className={`team-mark ${team.color}`}>{team.mark}</span>
-      <span className="team-name-block"><strong>{team.name}</strong><small>{team.game}</small></span>
-      <span className="team-points">{team.points}<small>نقطة</small></span>
+      <span className="team-mark team-red">{(team.tag || team.name.slice(0, 2)).toUpperCase()}</span>
+      <span className="team-name-block"><strong><Link href={`/teams/${team.id}`}>{team.name}</Link></strong><small>{team.game}{team.city ? ` · ${team.city}` : ""}</small></span>
+      <span className="team-points">{team.points.toLocaleString("en-US")}<small>نقطة</small></span>
     </div>
   );
 }
@@ -224,6 +227,10 @@ export default function Home() {
   const [selectedTournament, setSelectedTournament] = useState<Tournament | null>(null);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [userTeams, setUserTeams] = useState<Team[]>([]);
+  const [players, setPlayers] = useState<PublicProfile[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [user, setUser] = useState<User | null>(null);
   const [registered, setRegistered] = useState<number[]>([]);
   const [saved, setSaved] = useState<number[]>([]);
@@ -254,22 +261,30 @@ export default function Home() {
         if (!session) {
           setRegistered([]);
           setSaved([]);
+          setUserTeams([]);
+          setNotifications([]);
         }
       });
       unsubscribe = () => subscription.unsubscribe();
 
-      const [sessionResult, tournamentResult, teamResult] = await Promise.all([
+      const [sessionResult, tournamentResult, teamResult, playersResult, articlesResult] = await Promise.all([
         supabase.auth.getSession(),
         supabase.from("tournaments").select("*").order("starts_at", { ascending: true }),
-        supabase.from("teams").select("id,name,game,points").order("points", { ascending: false }).order("created_at", { ascending: true }),
+        supabase.from("teams").select("id,name,game,points,slug,tag,city,accepting_members").eq("status", "active").order("points", { ascending: false }).order("created_at", { ascending: true }),
+        supabase.from("profiles").select("id,display_name,username,city,favorite_games,account_type,skill_level,avatar_url").eq("is_public", true).order("updated_at", { ascending: false }).limit(24),
+        supabase.from("articles").select("id,title,slug,cover_image,category,body,published_at").eq("status", "published").order("published_at", { ascending: false }).limit(12),
       ]);
       if (sessionResult.error) throw sessionResult.error;
       if (tournamentResult.error) throw tournamentResult.error;
       if (teamResult.error) throw teamResult.error;
+      if (playersResult.error) throw playersResult.error;
+      if (articlesResult.error) throw articlesResult.error;
       if (active) {
         setUser(sessionResult.data.session?.user ?? null);
         setTournaments(tournamentResult.data.map(formatTournament));
         setTeams(teamResult.data.map(formatTeam));
+        setPlayers(playersResult.data);
+        setArticles(articlesResult.data);
         setBackendError("");
       }
     }
@@ -287,18 +302,30 @@ export default function Home() {
   useEffect(() => {
     let active = true;
     if (!user) return;
+    const currentUser = user;
 
     async function loadUserData() {
       const supabase = getSupabaseBrowserClient();
-      const [registrationResult, savedResult] = await Promise.all([
+      const [registrationResult, savedResult, membershipResult, notificationResult] = await Promise.all([
         supabase.from("tournament_registrations").select("tournament_id"),
         supabase.from("saved_tournaments").select("tournament_id"),
+        supabase.from("team_members").select("team_id").eq("user_id", currentUser.id).eq("role", "captain").eq("status", "active"),
+        supabase.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }).limit(8),
       ]);
       if (registrationResult.error) throw registrationResult.error;
       if (savedResult.error) throw savedResult.error;
+      if (membershipResult.error) throw membershipResult.error;
+      if (notificationResult.error) throw notificationResult.error;
+      const memberTeamIds = membershipResult.data.map((membership) => membership.team_id);
+      const memberTeamsResult = memberTeamIds.length
+        ? await supabase.from("teams").select("id,name,game,points,slug,tag,city,accepting_members").in("id", memberTeamIds)
+        : { data: [], error: null };
+      if (memberTeamsResult.error) throw memberTeamsResult.error;
       if (active) {
         setRegistered(registrationResult.data.map((row) => row.tournament_id));
         setSaved(savedResult.data.map((row) => row.tournament_id));
+        setUserTeams(memberTeamsResult.data.map(formatTeam));
+        setNotifications(notificationResult.data);
       }
     }
 
@@ -369,20 +396,63 @@ export default function Home() {
         const email = String(formData.get("email") ?? "");
         const password = String(formData.get("password") ?? "");
         if (modal === "signup") {
-          const displayName = String(formData.get("displayName") ?? "");
+          const displayName = String(formData.get("displayName") ?? "").trim();
+          const username = String(formData.get("username") ?? "").trim();
+          const confirmPassword = String(formData.get("confirmPassword") ?? "");
+          const marketingConsent = formData.has("marketingConsent");
+          if (displayName.length < 2) throw new Error("يجب أن يتكون الاسم من حرفين على الأقل.");
+          if (!/^[A-Za-z0-9_]{3,30}$/.test(username)) throw new Error("اسم المستخدم يجب أن يتكون من 3 إلى 30 حرفًا أو رقمًا أو شرطة سفلية.");
+          if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+            throw new Error("استخدم كلمة مرور من 8 أحرف على الأقل، تحتوي على حرف كبير وصغير ورقم.");
+          }
+          if (password !== confirmPassword) throw new Error("كلمتا المرور غير متطابقتين.");
           const { data, error } = await supabase.auth.signUp({
             email,
             password,
-            options: { data: { display_name: displayName } },
+            options: {
+              data: {
+                display_name: displayName,
+                username,
+                city: String(formData.get("city") ?? ""),
+                phone: String(formData.get("phone") ?? "").trim(),
+                birth_date: String(formData.get("birthDate") ?? ""),
+                account_type: String(formData.get("accountType") ?? "player"),
+                terms_accepted: formData.has("termsAccepted"),
+                marketing_consent: marketingConsent,
+              },
+              emailRedirectTo: `${window.location.origin}/onboarding`,
+            },
           });
           if (error) throw error;
           setModal(null);
-          showToast(data.session ? "أهلًا بك في جراند إكس!" : "تحقق من بريدك الإلكتروني لتأكيد حسابك.");
+          if (data.session) {
+            router.push("/onboarding");
+          } else {
+            showToast("تحقق من بريدك الإلكتروني لتأكيد الحساب، ثم أكمل إعداد ملفك.");
+          }
         } else {
-          const { error } = await supabase.auth.signInWithPassword({ email, password });
+          const { data, error } = await supabase.auth.signInWithPassword({ email, password });
           if (error) throw error;
+          const { data: role, error: roleError } = await supabase
+            .from("user_roles")
+            .select("role")
+            .eq("user_id", data.user.id)
+            .maybeSingle();
+          if (roleError) throw roleError;
+          let destination = "/dashboard";
+          if (role) {
+            destination = "/admin";
+          } else {
+            const { data: profile, error: profileError } = await supabase
+              .from("profiles")
+              .select("onboarding_completed")
+              .eq("id", data.user.id)
+              .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile?.onboarding_completed) destination = "/onboarding";
+          }
           setModal(null);
-          router.push("/dashboard");
+          router.push(destination);
         }
         return;
       }
@@ -393,9 +463,16 @@ export default function Home() {
           showToast("سجّل دخولك أولًا لإكمال التسجيل.");
           return;
         }
+        const selectedTeamId = formData.get("teamId");
+        if (selectedTournament.category === "فرق" && !selectedTeamId) {
+          throw new Error("اختر فريقًا تقوده قبل إرسال طلب التسجيل.");
+        }
         const { error } = await supabase.from("tournament_registrations").insert({
           tournament_id: selectedTournament.id,
           user_id: user.id,
+          registration_type: selectedTournament.category === "فرق" ? "team" : "individual",
+          team_id: selectedTournament.category === "فرق" && selectedTeamId ? Number(selectedTeamId) : null,
+          agreement_accepted: formData.has("agreementAccepted"),
         });
         if (error) throw error;
         setRegistered((current) => [...new Set([...current, selectedTournament.id])]);
@@ -428,7 +505,7 @@ export default function Home() {
         } catch (emailError) {
           emailWarning = ` تعذر إرسال تأكيد البريد: ${getErrorMessage(emailError)}`;
         }
-        showToast(`تم تسجيلك في «${selectedTournament.name}» بنجاح.${emailWarning}`);
+        showToast(`تم استلام طلبك لبطولة «${selectedTournament.name}»، وهو الآن قيد مراجعة المنظم.${emailWarning}`);
         return;
       }
 
@@ -438,13 +515,20 @@ export default function Home() {
           showToast("سجّل دخولك أولًا لإنشاء فريق.");
           return;
         }
+        const teamName = String(formData.get("teamName") ?? "").trim();
+        const teamTag = String(formData.get("teamTag") ?? "").trim().toUpperCase();
+        if (teamName.length < 2) throw new Error("يجب أن يتكون اسم الفريق من حرفين على الأقل.");
+        if (teamTag.length > 8) throw new Error("اختصار الفريق يجب ألا يتجاوز 8 أحرف.");
         const { data, error } = await supabase.from("teams").insert({
-          name: String(formData.get("teamName") ?? ""),
+          name: teamName,
           game: String(formData.get("game") ?? ""),
+          tag: teamTag,
+          description: String(formData.get("teamDescription") ?? "").trim(),
+          city: String(formData.get("teamCity") ?? "").trim(),
           owner_id: user.id,
-        }).select("id,name,game,points").single();
+        }).select("id,name,game,points,slug,tag,city,accepting_members").single();
         if (error) throw error;
-        setTeams((current) => [...current, formatTeam(data)].sort((a, b) => Number(b.points.replace(/,/g, "")) - Number(a.points.replace(/,/g, ""))));
+        setTeams((current) => [...current, formatTeam(data)].sort((a, b) => b.points - a.points));
         setModal(null);
         showToast("تم إنشاء فريقك وحفظه.");
       }
@@ -481,12 +565,31 @@ export default function Home() {
     players: "اكتشف اللاعبين",
     news: "الأخبار والمجتمع",
   };
+  const unreadNotificationCount = notifications.filter((notification) => !notification.is_read).length;
+  const featuredTournament = tournaments.find((tournament) => tournament.status === "التسجيل مفتوح") ?? tournaments[0];
+
+  async function toggleNotifications() {
+    const opening = !notificationOpen;
+    setNotificationOpen(opening);
+    if (!opening || !user) return;
+    const unreadIds = notifications.filter((notification) => !notification.is_read).map((notification) => notification.id);
+    if (!unreadIds.length) return;
+    try {
+      const { error } = await getSupabaseBrowserClient().rpc("mark_notifications_read", { p_notification_ids: unreadIds });
+      if (error) throw error;
+      setNotifications((current) => current.map((notification) => (
+        unreadIds.includes(notification.id) ? { ...notification, is_read: true } : notification
+      )));
+    } catch (notificationError) {
+      setBackendError(getErrorMessage(notificationError));
+    }
+  }
 
   return (
     <div className="site-shell" dir="rtl">
       <div className="announcement">
         <span className="announcement-dot" />
-        <span>{backendError ? <strong role="alert">{backendError}</strong> : <>الأخبار وملفات اللاعبين المعروضة هنا <strong>محتوى تجريبي</strong></>}</span>
+        <span>{backendError ? <strong role="alert">{backendError}</strong> : <>مجتمع الألعاب الفلسطيني <strong>في مكان واحد</strong></>}</span>
         <ArrowDownLeft size={14} />
       </div>
 
@@ -509,10 +612,10 @@ export default function Home() {
             <button
               className={`icon-button notification-button ${notificationOpen ? "is-active" : ""}`}
               aria-label="الإشعارات"
-              onClick={() => setNotificationOpen(!notificationOpen)}
+              onClick={() => void toggleNotifications()}
             >
               <Bell size={18} />
-              <span className="notification-count">2</span>
+              {unreadNotificationCount > 0 && <span className="notification-count">{unreadNotificationCount}</span>}
             </button>
             <span className="header-divider" />
             <button className="login-button" onClick={() => user ? void signOut() : setModal("login")}>{user ? "تسجيل الخروج" : "تسجيل الدخول"}</button>
@@ -520,10 +623,16 @@ export default function Home() {
           </div>
           {notificationOpen && (
             <div className="notification-popover">
-              <div className="popover-heading"><strong>الإشعارات</strong><span>٢ جديدة</span></div>
-              <div className="notification-item"><span className="notification-icon"><Trophy size={15} /></span><span><strong>بطولة جديدة!</strong><small>التسجيل في كأس جراند إكس مفتوح الآن</small><em>منذ ١٠ دقائق</em></span></div>
-              <div className="notification-item"><span className="notification-icon notice-green"><UsersRound size={15} /></span><span><strong>أهلًا بك في جراند إكس</strong><small>مجتمع الألعاب الفلسطيني بانتظارك</small><em>منذ ساعة</em></span></div>
-              <button className="all-notifications" onClick={() => { setNotificationOpen(false); showToast("أنت على اطلاع بكل جديد."); }}>عرض كل الإشعارات <ArrowLeft size={14} /></button>
+              <div className="popover-heading"><strong>الإشعارات</strong><span>{unreadNotificationCount} غير مقروء</span></div>
+              {notifications.length ? notifications.slice(0, 5).map((notification) => (
+                <div className={`notification-item ${notification.is_read ? "notification-read" : ""}`} key={notification.id}>
+                  <span className={`notification-icon ${notification.type === "team" ? "notice-green" : ""}`}>
+                    {notification.type === "tournament" ? <Trophy size={15} /> : notification.type === "team" ? <UsersRound size={15} /> : <Bell size={15} />}
+                  </span>
+                  <span><strong>{notification.title}</strong><small>{notification.body}</small><em>{formatRelativeDate(notification.created_at)}</em></span>
+                </div>
+              )) : <div className="notification-empty">لا توجد إشعارات جديدة.</div>}
+              <button className="all-notifications" onClick={() => { setNotificationOpen(false); if (user) router.push("/dashboard#notifications"); else setModal("login"); }}>عرض إشعاراتي <ArrowLeft size={14} /></button>
             </div>
           )}
         </div>
@@ -545,20 +654,31 @@ export default function Home() {
                 </div>
                 <div className="hero-social-proof">
                   <div className="avatar-stack"><span className="avatar avatar-one">س</span><span className="avatar avatar-two">م</span><span className="avatar avatar-three">ع</span><span className="avatar avatar-four">+</span></div>
-                  <span><strong>مجتمعنا يكبر</strong><small>انضم للاعبين من كل فلسطين</small></span>
+                  <span><strong>كن من أوائل المنضمين</strong><small>أنشئ ملفك وابدأ رحلتك</small></span>
                 </div>
               </div>
               <div className="hero-visual">
                 <div className="hero-glow" />
                 <div className="hero-grid-pattern" />
                 <div className="hero-crosshair"><Crosshair size={202} strokeWidth={0.65} /></div>
-                <span className="hero-tag tag-top"><span className="live-dot" /> المنافسة تبدأ الآن</span>
-                <span className="hero-tag tag-bottom">48° 01&apos; 12&quot; N <i /> فلسطين</span>
+                <span className="hero-tag tag-top">مجتمع الألعاب الفلسطيني</span>
+                <span className="hero-tag tag-bottom">من فلسطين <i /> إلى العالم</span>
                 <div className="hero-feature-card">
-                  <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">بطولة مميزة</span><span className="feature-more">•••</span></div>
-                  <span className="feature-game">VALORANT · 5V5</span>
-                  <strong>كأس جراند إكس</strong>
-                  <div className="feature-card-bottom"><span><small>الجائزة الكبرى</small><b>$1,000</b></span><span className="feature-entry"><span className="live-dot" /> التسجيل مفتوح</span></div>
+                  {featuredTournament ? (
+                    <>
+                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">بطولة على الساحة</span><span className="feature-more">•••</span></div>
+                      <span className="feature-game">{featuredTournament.game} · {featuredTournament.mode}</span>
+                      <strong>{featuredTournament.name}</strong>
+                      <div className="feature-card-bottom"><span><small>قيمة الجائزة</small><b>{featuredTournament.prize}</b></span><span className="feature-entry">{featuredTournament.status === "التسجيل مفتوح" && <span className="live-dot" />}{featuredTournament.status}</span></div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="feature-card-top"><span className="feature-icon"><Trophy size={17} /></span><span className="live-label">بطولات GrandX</span></div>
+                      <span className="feature-game">فرصتك القادمة للمنافسة</span>
+                      <strong>لا توجد بطولة منشورة بعد</strong>
+                      <div className="feature-card-bottom"><span><small>تابع الإعلانات</small><b>قريبًا</b></span><button className="feature-entry feature-entry-button" onClick={() => changeSection("tournaments")}>استكشف البطولات <ArrowUpLeft size={13} /></button></div>
+                    </>
+                  )}
                 </div>
                 <div className="hero-number">01<span>—</span></div>
               </div>
@@ -578,11 +698,15 @@ export default function Home() {
                   <div><span className="section-kicker"><span className="live-dot" /> على الساحة</span><h2>بطولات قادمة</h2><p>فرصتك القادمة لتثبت نفسك. اختر ساحتك وابدأ.</p></div>
                   <button className="view-all" onClick={() => changeSection("tournaments")}>كل البطولات <ArrowLeft size={15} /></button>
                 </div>
-                <div className="tournament-grid home-tournament-grid">
-                  {tournaments.slice(0, 3).map((tournament) => (
-                    <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />
-                  ))}
-                </div>
+                {tournaments.length ? (
+                  <div className="tournament-grid home-tournament-grid">
+                    {tournaments.slice(0, 3).map((tournament) => (
+                      <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="empty-state"><Trophy size={24} /><strong>لا توجد بطولات معلنة حاليًا</strong><span>ستظهر هنا بعد اعتمادها ونشرها.</span><button onClick={() => changeSection("tournaments")}>استكشف البطولات</button></div>
+                )}
 
                 <div className="section-heading teams-heading">
                   <div><span className="section-kicker section-kicker-purple">من المجتمع</span><h2>الفرق المتصدرة</h2><p>الفرق المنشأة في جراند إكس.</p></div>
@@ -608,10 +732,10 @@ export default function Home() {
                 </section>
 
                 <section className="games-card">
-                  <div className="rail-heading"><div><span className="section-kicker">اختر ساحتك</span><h3>الألعاب الرائجة</h3></div><button className="icon-button" aria-label="كل الألعاب"><ArrowUpLeft size={16} /></button></div>
-                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("Valorant"); setSection("tournaments"); }}><span className="game-thumb game-valorant">V</span><span><strong>Valorant</strong><small>بطولات قادمة</small></span><ChevronLeft size={16} /></button>
-                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("Rocket League"); setSection("tournaments"); }}><span className="game-thumb game-rocket">RL</span><span><strong>Rocket League</strong><small>بطولات قادمة</small></span><ChevronLeft size={16} /></button>
-                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("League of Legends"); setSection("tournaments"); }}><span className="game-thumb game-league">LoL</span><span><strong>League of Legends</strong><small>بطولات قادمة</small></span><ChevronLeft size={16} /></button>
+                  <div className="rail-heading"><div><span className="section-kicker">اختر ساحتك</span><h3>الألعاب الرائجة</h3></div><button className="icon-button" aria-label="كل البطولات" onClick={() => changeSection("tournaments")}><ArrowUpLeft size={16} /></button></div>
+                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("Valorant"); setSection("tournaments"); }}><span className="game-thumb game-valorant">V</span><span><strong>Valorant</strong><small>استكشف البطولات</small></span><ChevronLeft size={16} /></button>
+                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("Rocket League"); setSection("tournaments"); }}><span className="game-thumb game-rocket">RL</span><span><strong>Rocket League</strong><small>استكشف البطولات</small></span><ChevronLeft size={16} /></button>
+                  <button className="game-row" onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("League of Legends"); setSection("tournaments"); }}><span className="game-thumb game-league">LoL</span><span><strong>League of Legends</strong><small>استكشف البطولات</small></span><ChevronLeft size={16} /></button>
                 </section>
 
                 <section className="join-card">
@@ -630,18 +754,21 @@ export default function Home() {
                 <div><span className="section-kicker section-kicker-purple">من نبض المجتمع</span><h2>آخر الأخبار والقصص</h2></div>
                 <button className="view-all" onClick={() => changeSection("news")}>كل الأخبار <ArrowLeft size={15} /></button>
               </div>
-              <div className="news-grid">
-                {stories.map((story) => (
-                  <button key={story.title} className="news-card" onClick={() => showToast("سيتم نشر هذه القصة قريبًا.")}>
-                    <span className={`news-art ${story.art}`}><span className="news-art-mark"><Newspaper size={21} /></span><span className="news-tag">{story.tag}</span></span>
-                    <span className="news-copy"><strong>{story.title}</strong><small>{story.time}<i /> قراءة ٣ دقائق</small></span>
-                    <ArrowUpLeft className="news-arrow" size={17} />
-                  </button>
-                ))}
-              </div>
+                {articles.length ? <div className="news-grid">
+                  {articles.slice(0, 3).map((article, index) => (
+                    <Link key={article.id} className="news-card" href={`/news/${encodeURIComponent(article.slug)}`}>
+                      <span className={`news-art ${["story-community", "story-tournament", "story-creators"][index % 3]}`}>
+                        {article.cover_image ? <Image src={article.cover_image} alt="" fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized /> : <span className="news-art-mark"><Newspaper size={21} /></span>}
+                        <span className="news-tag">{article.category}</span>
+                      </span>
+                      <span className="news-copy"><strong>{article.title}</strong><small>{formatRelativeDate(article.published_at)}<i /> محتوى GrandX</small></span>
+                      <ArrowUpLeft className="news-arrow" size={17} />
+                    </Link>
+                  ))}
+                </div> : <div className="empty-state"><Newspaper size={24} /><strong>لا توجد أخبار منشورة بعد</strong><span>ستظهر هنا الأخبار والمقالات بعد اعتمادها من فريق المحتوى.</span></div>}
             </section>
 
-            <section className="partners-strip"><span>شركاء المنظومة</span><div className="partner-word">اتصالات</div><i /><div className="partner-word partner-university">جامعات</div><i /><div className="partner-word partner-arab">تقنية</div><i /><div className="partner-word partner-telecom">إعلام</div><span className="partners-note">الشراكات تفتح قريبًا <ArrowUpLeft size={13} /></span></section>
+            <section className="partners-strip"><span>مجتمعنا يمتد عبر</span><div className="partner-word">الأندية</div><i /><div className="partner-word partner-university">الجامعات</div><i /><div className="partner-word partner-arab">صنّاع المحتوى</div><i /><div className="partner-word partner-telecom">اللاعبين</div><span className="partners-note">التعاونات المستقبلية <ArrowUpLeft size={13} /></span></section>
           </>
         )}
 
@@ -658,14 +785,14 @@ export default function Home() {
             </div>
             <div className="section-heading directory-heading"><div><span className="section-kicker"><span className="live-dot" /> تقويم المنافسات</span><h2>البطولات المتاحة</h2><p>{visibleTournaments.length} بطولات متاحة</p></div><button className="sort-button" onClick={() => setSortByPrize(!sortByPrize)}><span>ترتيب حسب</span><strong>{sortByPrize ? "أعلى جائزة" : "الأقرب موعدًا"}</strong><ChevronDown size={14} /></button></div>
             {visibleTournaments.length ? <div className="tournament-grid directory-tournament-grid">{visibleTournaments.map((tournament) => <TournamentCard key={tournament.id} tournament={tournament} isRegistered={registered.includes(tournament.id)} isSaved={saved.includes(tournament.id)} onRegister={openRegistration} onSave={toggleSaved} />)}</div> : <div className="empty-state"><Search size={24} /><strong>{tournaments.length ? "ما لقينا بطولات بهذا الاسم" : "لا توجد بطولات منشورة بعد"}</strong><span>{tournaments.length ? "جرّب البحث بكلمة ثانية أو غيّر الفلتر." : "ستظهر البطولات هنا بعد إضافتها إلى قاعدة البيانات."}</span>{tournaments.length > 0 && <button onClick={() => { setQuery(""); setFilter("الكل"); setGameFilter("all"); }}>امسح البحث</button>}</div>}
-            <div className="organizer-banner"><span className="organizer-icon"><Swords size={19} /></span><span><strong>هل تنظم بطولة؟</strong><small>خلّ مجتمع جراند إكس ينافس فيها.</small></span><button onClick={() => showToast("قريبًا: أدوات تنظيم البطولات.")}>قدّم بطولتك <ArrowUpLeft size={15} /></button></div>
+            <div className="organizer-banner"><span className="organizer-icon"><Swords size={19} /></span><span><strong>هل تنظم بطولة؟</strong><small>تُضاف البطولات بعد مراجعتها من فريق GrandX.</small></span><span className="organizer-status">إدارة المنصة</span></div>
           </section>
         )}
 
         {section === "teams" && (
           <section className="directory-page">
             <div className="directory-hero teams-hero">
-              <div><span className="eyebrow"><span className="eyebrow-spark"><UsersRound size={12} /></span> القوة في الفريق</span><h1>معًا نلعب.<br /><span>معًا نفوز.</span></h1><p>تعرّف على الفرق التي تصنع المشهد، أو أسّس فريقك وابدأ رحلتك.</p><div className="hero-actions"><button className="primary-button" onClick={() => setModal("team")}>أنشئ فريقك <ArrowUpLeft size={16} /></button><button className="text-button" onClick={() => showToast("قريبًا: طلبات الانضمام للفرق.")}>اعثر على فريق <UsersRound size={15} /></button></div></div>
+              <div><span className="eyebrow"><span className="eyebrow-spark"><UsersRound size={12} /></span> القوة في الفريق</span><h1>معًا نلعب.<br /><span>معًا نفوز.</span></h1><p>تعرّف على الفرق التي تصنع المشهد، أو أسّس فريقك وابدأ رحلتك.</p><div className="hero-actions"><button className="primary-button" onClick={() => setModal("team")}>أنشئ فريقك <ArrowUpLeft size={16} /></button><button className="text-button" onClick={() => router.push("/teams")}>اعثر على فريق <UsersRound size={15} /></button></div></div>
               <div className="directory-metric"><span className="metric-icon metric-purple"><UsersRound size={21} /></span><strong>{teams.length}</strong><span>فرق مسجلة</span><i>تُحدّث مباشرة</i></div>
             </div>
             <div className="section-heading directory-heading"><div><span className="section-kicker section-kicker-purple">من المجتمع</span><h2>الفرق المسجلة</h2><p>أنشئ فريقًا ليظهر في دليل المجتمع.</p></div><button className="sort-button"><span>اللعبة</span><strong>جميع الألعاب</strong><ChevronDown size={14} /></button></div>
@@ -677,10 +804,30 @@ export default function Home() {
           <section className="directory-page">
             <div className="directory-hero players-hero">
               <div><span className="eyebrow"><span className="eyebrow-spark"><Crosshair size={12} /></span> كل لاعب له قصته</span><h1>موهبتك تستحق<br /><span>أن تُرى.</span></h1><p>اكتشف لاعبين جدد، شارك إنجازاتك، وابنِ هويتك في عالم الألعاب.</p><button className="primary-button" onClick={() => setModal("signup")}>أنشئ ملف اللاعب <ArrowUpLeft size={16} /></button></div>
-              <div className="directory-metric"><span className="metric-icon metric-blue"><Crosshair size={21} /></span><strong>قريبًا</strong><span>مجتمع اللاعبين</span><i>كن من أوائل المنضمين</i></div>
+              <div className="directory-metric"><span className="metric-icon metric-blue"><Crosshair size={21} /></span><strong>{players.length}</strong><span>ملفات عامة</span><i>من مجتمع GrandX</i></div>
             </div>
-            <div className="section-heading directory-heading"><div><span className="section-kicker">ملفات تجريبية</span><h2>لاعبون يستحقون المتابعة</h2><p>ملفات توضيحية — ستظهر المواهب بعد انضمامها.</p></div><button className="sort-button"><span>اللعبة</span><strong>جميع الألعاب</strong><ChevronDown size={14} /></button></div>
-            <div className="player-grid">{[{ name: "Shadow", game: "Valorant · Duelist", city: "رام الله", initials: "SH", color: "player-orange" }, { name: "Luna", game: "League of Legends · Mid", city: "نابلس", initials: "LU", color: "player-purple" }, { name: "FrostByte", game: "Rocket League · Striker", city: "غزة", initials: "FB", color: "player-blue" }, { name: "Raven", game: "Valorant · Sentinel", city: "بيت لحم", initials: "RV", color: "player-green" }].map((player, index) => <article className="player-card" key={player.name}><div className={`player-cover ${player.color}`}><span className="player-cover-number">0{index + 1}</span><span className="player-avatar">{player.initials}</span><span className="player-online"><i /> متصل</span></div><div className="player-info"><strong>{player.name}</strong><span>{player.game}</span><small>⌖ {player.city}</small><button onClick={() => showToast(`قريبًا: عرض ملف ${player.name}.`)}>عرض الملف <ArrowUpLeft size={14} /></button></div></article>)}</div>
+            <div className="section-heading directory-heading"><div><span className="section-kicker">ملفات عامة</span><h2>لاعبون يستحقون المتابعة</h2><p>{players.length} ملفًا اختار أصحابها الظهور للمجتمع.</p></div><Link className="view-all" href="/players">دليل اللاعبين <ArrowLeft size={15} /></Link></div>
+            {players.length ? (
+              <div className="player-grid">{players.slice(0, 8).map((player, index) => {
+                const playerName = player.display_name || player.username;
+                return (
+                  <article className="player-card" key={player.id}>
+                    <div className={`player-cover ${["player-orange", "player-purple", "player-blue", "player-green"][index % 4]}`}>
+                      <span className="player-cover-number">0{index + 1}</span>
+                      <span className="player-avatar">{player.avatar_url
+                        ? <Image src={player.avatar_url} alt="" width={58} height={58} unoptimized />
+                        : playerName.slice(0, 2).toUpperCase()}</span>
+                    </div>
+                    <div className="player-info">
+                      <strong>{playerName}</strong>
+                      <span>{player.favorite_games[0] ?? player.account_type}</span>
+                      <small>⌖ {player.city || "فلسطين"}</small>
+                      <Link href={`/players/${encodeURIComponent(player.username)}`}>عرض الملف <ArrowUpLeft size={14} /></Link>
+                    </div>
+                  </article>
+                );
+              })}</div>
+            ) : <div className="empty-state"><Crosshair size={24} /><strong>لا توجد ملفات عامة بعد</strong><span>يمكن للأعضاء تفعيل ظهور ملفاتهم من لوحة اللاعب.</span></div>}
           </section>
         )}
 
@@ -688,10 +835,10 @@ export default function Home() {
           <section className="directory-page">
             <div className="directory-hero news-hero">
               <div><span className="eyebrow"><span className="eyebrow-spark"><Newspaper size={12} /></span> قصص من مجتمعنا</span><h1>نبض الساحة.<br /><span>صوت المجتمع.</span></h1><p>آخر أخبار البطولات، قصص اللاعبين، وكل جديد من عالم الألعاب في فلسطين.</p></div>
-              <div className="directory-metric"><span className="metric-icon metric-purple"><Newspaper size={21} /></span><strong>كل يوم</strong><span>قصة جديدة من مجتمعنا</span><i>أخبار · مقابلات · فرص</i></div>
+              <div className="directory-metric"><span className="metric-icon metric-purple"><Newspaper size={21} /></span><strong>محتوى مجتمعي</strong><span>أخبار وفعاليات الألعاب</span><i>تُنشر عند اعتمادها</i></div>
             </div>
             <div className="section-heading directory-heading"><div><span className="section-kicker section-kicker-purple">مختارة لك</span><h2>آخر الأخبار والقصص</h2><p>من قلب مجتمع الألعاب الفلسطيني.</p></div><button className="sort-button"><span>التصنيف</span><strong>كل القصص</strong><ChevronDown size={14} /></button></div>
-            <div className="news-grid news-directory-grid">{stories.map((story) => <button key={story.title} className="news-card" onClick={() => showToast("سيتم نشر هذه القصة قريبًا.")}><span className={`news-art ${story.art}`}><span className="news-art-mark"><Newspaper size={21} /></span><span className="news-tag">{story.tag}</span></span><span className="news-copy"><strong>{story.title}</strong><small>{story.time}<i /> قراءة ٣ دقائق</small></span><ArrowUpLeft className="news-arrow" size={17} /></button>)}</div>
+            {articles.length ? <div className="news-grid news-directory-grid">{articles.map((article, index) => <Link key={article.id} className="news-card" href={`/news/${encodeURIComponent(article.slug)}`}><span className={`news-art ${["story-community", "story-tournament", "story-creators"][index % 3]}`}>{article.cover_image ? <Image src={article.cover_image} alt="" fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized /> : <span className="news-art-mark"><Newspaper size={21} /></span>}<span className="news-tag">{article.category}</span></span><span className="news-copy"><strong>{article.title}</strong><small>{formatRelativeDate(article.published_at)}<i /> محتوى GrandX</small></span><ArrowUpLeft className="news-arrow" size={17} /></Link>)}</div> : <div className="empty-state"><Newspaper size={24} /><strong>لا توجد أخبار منشورة بعد</strong><span>تصفّح لاحقًا أو تابع حسابات GrandX.</span></div>}
           </section>
         )}
 
@@ -707,12 +854,31 @@ export default function Home() {
             <h2 id="modal-title">{modal === "register" ? "سجّل في البطولة" : modal === "team" ? "أنشئ فريقك" : modal === "login" ? "مرحبًا بعودتك" : "مكانك في الساحة"}</h2>
             <p>{modal === "register" ? `أرسل طلبك للمشاركة في ${selectedTournament?.name}.` : modal === "team" ? "كوّن فريقك وابدأ المنافسة باسمكم." : modal === "login" ? "سجّل دخولك وارجع لمجتمعك." : "أنشئ ملفك واكتشف عالم الألعاب في فلسطين."}</p>
             <form className="modal-form" onSubmit={submitForm}>
-              {modal === "team" && <label>اسم الفريق<input name="teamName" required placeholder="مثال: القدس فالكونز" /></label>}
+              {modal === "team" && <label>اسم الفريق<input name="teamName" required minLength={2} maxLength={60} placeholder="مثال: القدس فالكونز" /></label>}
+              {modal === "team" && <label>اختصار الفريق <small>(اختياري، حتى 8 أحرف)</small><input name="teamTag" maxLength={8} placeholder="GX" dir="ltr" /></label>}
               {modal === "team" && <label>اللعبة<select name="game" required defaultValue="Valorant">{gameOptions.map((game) => <option key={game} value={game}>{game}</option>)}</select></label>}
-              {modal === "signup" && <label>الاسم<input name="displayName" required placeholder="كيف ينادونك؟" /></label>}
+              {modal === "team" && <label>المدينة<input name="teamCity" maxLength={60} placeholder="مثال: القدس" /></label>}
+              {modal === "team" && <label>نبذة عن الفريق<textarea name="teamDescription" maxLength={500} rows={3} placeholder="عرّف اللاعبين بفريقك..." /></label>}
+              {modal === "signup" && <label>الاسم الكامل<input name="displayName" required minLength={2} maxLength={60} placeholder="كيف ينادونك؟" /></label>}
+              {modal === "signup" && <label>اسم المستخدم<input name="username" required minLength={3} maxLength={30} pattern="[A-Za-z0-9_]{3,30}" title="استخدم الأحرف الإنجليزية والأرقام والشرطة السفلية فقط." placeholder="grandx_player" dir="ltr" /></label>}
               {(modal === "signup" || modal === "login") && <label>البريد الإلكتروني<input name="email" required type="email" placeholder="you@example.com" /></label>}
-              {(modal === "signup" || modal === "login") && <label>كلمة المرور<input name="password" required minLength={8} type="password" placeholder="٨ أحرف على الأقل" /></label>}
-              {modal === "register" && <label className="checkbox-line"><input required type="checkbox" /> أوافق على قواعد البطولة وشروط المشاركة.</label>}
+              {modal === "signup" && <label>المدينة<select name="city" required defaultValue=""><option value="" disabled>اختر مدينتك</option>{palestinianCities.map((city) => <option key={city} value={city}>{city}</option>)}</select></label>}
+              {modal === "signup" && <label>نوع الحساب<select name="accountType" defaultValue="player">{accountTypeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+              {modal === "signup" && <label>رقم الهاتف <small>(اختياري)</small><input name="phone" type="tel" autoComplete="tel" placeholder="+970 5X XXX XXXX" dir="ltr" /></label>}
+              {modal === "signup" && <label>تاريخ الميلاد <small>(اختياري)</small><input name="birthDate" type="date" autoComplete="bday" /></label>}
+              {(modal === "signup" || modal === "login") && <label>كلمة المرور<input name="password" required minLength={8} type="password" autoComplete={modal === "signup" ? "new-password" : "current-password"} placeholder="٨ أحرف على الأقل، مع حرف كبير ورقم" /></label>}
+              {modal === "signup" && <label>تأكيد كلمة المرور<input name="confirmPassword" required minLength={8} type="password" autoComplete="new-password" placeholder="أعد كتابة كلمة المرور" /></label>}
+              {modal === "signup" && <label className="checkbox-line"><input name="termsAccepted" required type="checkbox" /><span>أوافق على <Link href="/terms">الشروط والأحكام</Link> و<Link href="/privacy">سياسة الخصوصية</Link>.</span></label>}
+              {modal === "signup" && <label className="checkbox-line"><input name="marketingConsent" type="checkbox" /> أرغب باستلام أخبار وعروض GrandX عبر البريد.</label>}
+              {modal === "register" && selectedTournament?.category === "فرق" && (
+                <label>الفريق الذي ستسجله
+                  <select name="teamId" required defaultValue="">
+                    <option value="" disabled>اختر فريقًا تقوده</option>
+                    {userTeams.map((team) => <option key={team.id} value={team.id}>{team.name} · {team.game}</option>)}
+                  </select>
+                </label>
+              )}
+              {modal === "register" && <label className="checkbox-line"><input name="agreementAccepted" required type="checkbox" /> أوافق على قواعد البطولة وشروط المشاركة.</label>}
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <button className="primary-button modal-submit" type="submit" disabled={isSubmitting}>{isSubmitting ? "جارٍ الحفظ..." : modal === "register" ? "تأكيد التسجيل" : modal === "team" ? "أنشئ الفريق" : modal === "login" ? "تسجيل الدخول" : "أنشئ حسابي"} <ArrowUpLeft size={16} /></button>
             </form>

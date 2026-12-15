@@ -22,13 +22,19 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { User } from "@supabase/supabase-js";
 import { useRouter } from "next/navigation";
-import type { Database } from "@/lib/database.types";
+import type { Database, Json } from "@/lib/database.types";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
 type Tournament = Database["public"]["Tables"]["tournaments"]["Row"];
 type Registration = Database["public"]["Tables"]["tournament_registrations"]["Row"];
 type AuditLog = Database["public"]["Tables"]["audit_logs"]["Row"];
 type Role = Database["public"]["Tables"]["user_roles"]["Row"]["role"];
+type ReviewStatus = "approved" | "rejected" | "waitlisted";
+type Article = Database["public"]["Tables"]["articles"]["Row"];
+type UserReport = Database["public"]["Tables"]["user_reports"]["Row"];
+type Participant = Database["public"]["Tables"]["tournament_participants"]["Row"];
+type RankedStat = { name: string; count: number };
+type AdminAnalytics = { newUsers30d: number; popularGames: RankedStat[]; topCities: RankedStat[] };
 
 const tournamentStatuses: Tournament["status"][] = ["التسجيل مفتوح", "قريبًا", "جارية الآن"];
 
@@ -40,16 +46,47 @@ function formatAdminDate(value: string): string {
   return new Intl.DateTimeFormat("ar-PS", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
+function readRankedStats(value: Json | undefined): RankedStat[] {
+  if (!Array.isArray(value)) throw new Error("تعذر قراءة إحصائيات المنصة.");
+  return value.map((item) => {
+    if (!item || Array.isArray(item) || typeof item !== "object" || typeof item.name !== "string" || typeof item.count !== "number") {
+      throw new Error("وصلت بيانات إحصائية غير صالحة.");
+    }
+    return { name: item.name, count: item.count };
+  });
+}
+
+function readAdminAnalytics(value: Json | null): AdminAnalytics {
+  if (!value || Array.isArray(value) || typeof value !== "object" || typeof value.new_users_30d !== "number") {
+    throw new Error("تعذر تحميل تحليلات المنصة.");
+  }
+  return {
+    newUsers30d: value.new_users_30d,
+    popularGames: readRankedStats(value.popular_games),
+    topCities: readRankedStats(value.top_cities),
+  };
+}
+
 export default function AdminDashboard() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [reports, setReports] = useState<UserReport[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [activity, setActivity] = useState<AuditLog[]>([]);
+  const [analytics, setAnalytics] = useState<AdminAnalytics>({ newUsers30d: 0, popularGames: [], topCities: [] });
   const [metrics, setMetrics] = useState({ users: 0, teams: 0, tournaments: 0, registrations: 0 });
   const [loading, setLoading] = useState(true);
   const [savingTournament, setSavingTournament] = useState(false);
+  const [reviewingRegistrationId, setReviewingRegistrationId] = useState<number | null>(null);
+  const [savingArticle, setSavingArticle] = useState(false);
+  const [savingResult, setSavingResult] = useState(false);
+  const [savingUpdate, setSavingUpdate] = useState(false);
+  const [updatingReportId, setUpdatingReportId] = useState<number | null>(null);
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -85,6 +122,9 @@ export default function AdminDashboard() {
           registrationCount,
           tournamentResult,
           registrationResult,
+          articleResult,
+          reportResult,
+          analyticsResult,
           activityResult,
         ] = await Promise.all([
           supabase.from("profiles").select("id", { count: "exact", head: true }),
@@ -93,12 +133,15 @@ export default function AdminDashboard() {
           supabase.from("tournament_registrations").select("id", { count: "exact", head: true }),
           supabase.from("tournaments").select("*").order("starts_at", { ascending: true }),
           supabase.from("tournament_registrations").select("*").order("created_at", { ascending: false }).limit(8),
+          supabase.from("articles").select("*").order("created_at", { ascending: false }).limit(8),
+          supabase.from("user_reports").select("*").order("created_at", { ascending: false }).limit(8),
+          supabase.rpc("get_admin_analytics"),
           supabase.from("audit_logs").select("*").order("created_at", { ascending: false }).limit(8),
         ]);
-        for (const result of [userCount, teamCount, tournamentCount, registrationCount, tournamentResult, registrationResult, activityResult]) {
+        for (const result of [userCount, teamCount, tournamentCount, registrationCount, tournamentResult, registrationResult, articleResult, reportResult, analyticsResult, activityResult]) {
           if (result.error) throw result.error;
         }
-        if (!tournamentResult.data || !registrationResult.data || !activityResult.data) {
+        if (!tournamentResult.data || !registrationResult.data || !articleResult.data || !reportResult.data || !activityResult.data) {
           throw new Error("تعذر تحميل بيانات لوحة الإدارة كاملة.");
         }
         if (!active) return;
@@ -110,6 +153,10 @@ export default function AdminDashboard() {
         });
         setTournaments(tournamentResult.data);
         setRegistrations(registrationResult.data);
+        setArticles(articleResult.data);
+        setReports(reportResult.data);
+        setAnalytics(readAdminAnalytics(analyticsResult.data));
+        setSelectedTournamentId(tournamentResult.data[0]?.id.toString() ?? "");
         setActivity(activityResult.data);
       } catch (loadError) {
         if (active) setError(getErrorMessage(loadError));
@@ -123,6 +170,28 @@ export default function AdminDashboard() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadParticipants() {
+      if (!role || !selectedTournamentId) {
+        return;
+      }
+      const { data, error: participantError } = await getSupabaseBrowserClient()
+        .from("tournament_participants")
+        .select("*")
+        .eq("tournament_id", Number(selectedTournamentId))
+        .eq("status", "active")
+        .order("seed_number");
+      if (participantError) {
+        if (active) setError(getErrorMessage(participantError));
+        return;
+      }
+      if (active) setParticipants(data);
+    }
+    void loadParticipants();
+    return () => { active = false; };
+  }, [role, selectedTournamentId]);
 
   const visibleTournaments = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
@@ -195,6 +264,173 @@ export default function AdminDashboard() {
     }
     setTournaments((current) => current.map((item) => item.id === data.id ? data : item));
     setMessage(`تم تحديث حالة «${data.name}».`);
+  }
+
+  async function reviewRegistration(registration: Registration, status: ReviewStatus) {
+    setReviewingRegistrationId(registration.id);
+    setError("");
+    setMessage("");
+    const { error: reviewError } = await getSupabaseBrowserClient().rpc("review_tournament_registration", {
+      p_registration_id: registration.id,
+      p_status: status,
+    });
+    if (reviewError) {
+      setError(getErrorMessage(reviewError));
+      setReviewingRegistrationId(null);
+      return;
+    }
+    setRegistrations((current) => current.map((item) => item.id === registration.id
+      ? { ...item, status, reviewed_by: user?.id ?? null, reviewed_at: new Date().toISOString() }
+      : item));
+    let deliveryNote = "";
+    try {
+      const { data: sessionData, error: sessionError } = await getSupabaseBrowserClient().auth.getSession();
+      if (sessionError) throw sessionError;
+      const token = sessionData.session?.access_token;
+      if (!token) throw new Error("انتهت الجلسة؛ أعد تسجيل الدخول لإرسال البريد.");
+      const response = await fetch("/api/notifications/email", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "tournament_registration_status", registrationId: registration.id }),
+      });
+      const result = await response.json() as { error?: string; skipped?: boolean };
+      if (!response.ok) throw new Error(result.error ?? "تعذر إرسال بريد تحديث التسجيل.");
+      if (result.skipped) deliveryNote = " لم يُرسل بريد لأن اللاعب أوقف تحديثات البطولات.";
+    } catch (emailError) {
+      deliveryNote = ` تعذر إرسال البريد: ${getErrorMessage(emailError)}`;
+    }
+    setMessage(`${status === "approved" ? "تم قبول التسجيل وإضافة المشارك إلى البطولة." : status === "waitlisted" ? "تم نقل التسجيل إلى قائمة الانتظار." : "تم رفض التسجيل."}${deliveryNote}`);
+    setReviewingRegistrationId(null);
+  }
+
+  async function createArticle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    const title = String(formData.get("title") ?? "").trim();
+    const slug = String(formData.get("slug") ?? "").trim().toLocaleLowerCase()
+      .replace(/[\s_]+/g, "-")
+      .replace(/[^a-z0-9\u0600-\u06ff-]/g, "")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+    const body = String(formData.get("body") ?? "").trim();
+    const status = formData.get("status");
+    if (!slug) {
+      setError("أدخل رابطًا مميزًا صالحًا للمقال.");
+      return;
+    }
+    if (!title || !body || (status !== "draft" && status !== "published")) {
+      setError("عنوان المقال ونصه وحالته مطلوبة.");
+      return;
+    }
+    setSavingArticle(true);
+    setError("");
+    setMessage("");
+    try {
+      const { data, error: insertError } = await getSupabaseBrowserClient().from("articles").insert({
+        title,
+        slug,
+        cover_image: String(formData.get("cover_image") ?? "").trim() || null,
+        category: String(formData.get("category") ?? "news").trim() || "news",
+        body,
+        status,
+        author_id: user?.id ?? null,
+        published_at: status === "published" ? new Date().toISOString() : null,
+      }).select("*").single();
+      if (insertError) throw insertError;
+      setArticles((current) => [data, ...current].slice(0, 8));
+      form.reset();
+      setMessage(status === "published" ? "تم نشر المقال." : "تم حفظ المقال كمسودة.");
+    } catch (createError) {
+      setError(getErrorMessage(createError));
+    } finally {
+      setSavingArticle(false);
+    }
+  }
+
+  async function addTournamentResult(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !selectedTournamentId) return;
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    const participantId = Number(formData.get("participant_id"));
+    const rank = Number(formData.get("rank"));
+    const points = Number(formData.get("points"));
+    if (!participants.some((participant) => participant.id === participantId)) {
+      setError("اختر مشاركًا معتمدًا في البطولة.");
+      return;
+    }
+    if (!Number.isInteger(rank) || rank < 1 || !Number.isInteger(points) || points < 0) {
+      setError("المركز يجب أن يكون موجبًا والنقاط عددًا غير سالب.");
+      return;
+    }
+    setSavingResult(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: insertError } = await getSupabaseBrowserClient().from("tournament_results").upsert({
+        tournament_id: Number(selectedTournamentId),
+        participant_id: participantId,
+        rank,
+        points,
+        prize: String(formData.get("prize") ?? "").trim(),
+        result_notes: String(formData.get("result_notes") ?? "").trim(),
+        created_by: user.id,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "tournament_id,participant_id" });
+      if (insertError) throw insertError;
+      form.reset();
+      setMessage("تم حفظ نتيجة المشارك.");
+    } catch (saveError) {
+      setError(getErrorMessage(saveError));
+    } finally {
+      setSavingResult(false);
+    }
+  }
+
+  async function publishTournamentUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !selectedTournamentId) return;
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    setSavingUpdate(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: insertError } = await getSupabaseBrowserClient().from("tournament_updates").insert({
+        tournament_id: Number(selectedTournamentId),
+        title: String(formData.get("title") ?? "").trim(),
+        body: String(formData.get("body") ?? "").trim(),
+        type: "announcement",
+        created_by: user.id,
+      });
+      if (insertError) throw insertError;
+      form.reset();
+      setMessage("تم نشر تحديث البطولة.");
+    } catch (publishError) {
+      setError(getErrorMessage(publishError));
+    } finally {
+      setSavingUpdate(false);
+    }
+  }
+
+  async function updateReport(report: UserReport, status: "reviewing" | "resolved" | "dismissed") {
+    if (!user) return;
+    setUpdatingReportId(report.id);
+    setError("");
+    setMessage("");
+    const resolved = status === "resolved" || status === "dismissed";
+    const { data, error: updateError } = await getSupabaseBrowserClient().from("user_reports")
+      .update({ status, resolved_by: resolved ? user.id : null, resolved_at: resolved ? new Date().toISOString() : null })
+      .eq("id", report.id)
+      .select("*")
+      .single();
+    if (updateError) setError(getErrorMessage(updateError));
+    else {
+      setReports((current) => current.map((item) => item.id === data.id ? data : item));
+      setMessage("تم تحديث حالة البلاغ.");
+    }
+    setUpdatingReportId(null);
   }
 
   async function sendAnnouncement(event: FormEvent<HTMLFormElement>) {
@@ -321,6 +557,12 @@ export default function AdminDashboard() {
             <article className="admin-metric-card"><span className="admin-metric-icon admin-metric-blue"><UsersRound size={18} /></span><span>التسجيلات</span><strong>{metrics.registrations.toLocaleString("ar-PS")}</strong><small>طلبات مشاركة بالبطولات</small></article>
           </section>
 
+          <section className="admin-insight-grid" aria-label="تحليلات المجتمع">
+            <article className="dashboard-panel admin-insight-card"><span className="dashboard-kicker">آخر 30 يومًا</span><strong>{analytics.newUsers30d.toLocaleString("ar-PS")}</strong><small>مستخدم جديد</small></article>
+            <article className="dashboard-panel admin-insight-card"><span className="dashboard-kicker">الألعاب الأكثر اختيارًا</span>{analytics.popularGames.length ? analytics.popularGames.slice(0, 3).map((item) => <span className="admin-insight-row" key={item.name}><strong>{item.name}</strong><small>{item.count.toLocaleString("ar-PS")} لاعب</small></span>) : <small>لا توجد بيانات كافية بعد.</small>}</article>
+            <article className="dashboard-panel admin-insight-card"><span className="dashboard-kicker">المدن الأكثر نشاطًا</span>{analytics.topCities.length ? analytics.topCities.slice(0, 3).map((item) => <span className="admin-insight-row" key={item.name}><strong>{item.name}</strong><small>{item.count.toLocaleString("ar-PS")} لاعب</small></span>) : <small>لا توجد بيانات كافية بعد.</small>}</article>
+          </section>
+
           <div className="admin-dashboard-grid">
             <section className="dashboard-panel admin-tournament-panel" id="tournaments">
               <div className="dashboard-panel-heading admin-table-heading">
@@ -378,8 +620,15 @@ export default function AdminDashboard() {
                   {registrations.map((registration) => (
                     <article className="admin-registration-row" key={registration.id}>
                       <span className="admin-registration-icon"><UsersRound size={15} /></span>
-                      <span><strong>{tournamentNames.get(registration.tournament_id) ?? `بطولة #${registration.tournament_id}`}</strong><small>معرّف اللاعب: {registration.user_id.slice(0, 8)}…</small></span>
-                      <time>{formatAdminDate(registration.created_at)}</time>
+                      <span><strong>{tournamentNames.get(registration.tournament_id) ?? `بطولة #${registration.tournament_id}`}</strong><small>معرّف اللاعب: {registration.user_id.slice(0, 8)}… · {registration.status === "pending" ? "قيد المراجعة" : registration.status === "approved" ? "مقبول" : registration.status === "waitlisted" ? "قائمة الانتظار" : "مرفوض"}</small></span>
+                      <div className="admin-registration-actions">
+                        {registration.status === "pending" && <>
+                          <button className="dashboard-primary" type="button" onClick={() => void reviewRegistration(registration, "approved")} disabled={reviewingRegistrationId === registration.id}>{reviewingRegistrationId === registration.id ? "جارٍ..." : "قبول"}</button>
+                          <button className="dashboard-secondary-action" type="button" onClick={() => void reviewRegistration(registration, "waitlisted")} disabled={reviewingRegistrationId === registration.id}>انتظار</button>
+                          <button className="dashboard-secondary-action" type="button" onClick={() => void reviewRegistration(registration, "rejected")} disabled={reviewingRegistrationId === registration.id}>رفض</button>
+                        </>}
+                        <time>{formatAdminDate(registration.created_at)}</time>
+                      </div>
                     </article>
                   ))}
                 </div>
@@ -409,6 +658,56 @@ export default function AdminDashboard() {
                   ))}
                 </div>
               ) : <div className="dashboard-empty-compact">ستظهر الإجراءات الإدارية هنا بعد تطبيق سجل التدقيق.</div>}
+            </section>
+
+            <section className="dashboard-panel admin-results-panel" id="results">
+              <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">إدارة البطولة</span><h2>النتائج والتحديثات</h2><p>أضف ترتيب المشاركين وانشر التحديثات للمسجلين.</p></div><Trophy size={18} className="dashboard-heading-icon" /></div>
+              <label className="admin-tournament-picker">البطولة<select value={selectedTournamentId} onChange={(event) => setSelectedTournamentId(event.currentTarget.value)} disabled={!tournaments.length}><option value="">اختر بطولة</option>{tournaments.map((tournament) => <option value={tournament.id} key={tournament.id}>{tournament.name}</option>)}</select></label>
+              <form className="admin-create-form" onSubmit={addTournamentResult}>
+                <strong className="admin-form-subheading">إضافة نتيجة</strong>
+                <label>المشارك<select name="participant_id" required defaultValue="" disabled={!participants.length}><option value="" disabled>اختر مشاركًا معتمدًا</option>{participants.map((participant) => <option key={participant.id} value={participant.id}>{participant.participant_type === "team" ? `فريق #${participant.team_id}` : `لاعب ${participant.user_id?.slice(0, 8) ?? ""}`}</option>)}</select></label>
+                <div className="admin-form-row">
+                  <label>المركز<input name="rank" type="number" min="1" step="1" required /></label>
+                  <label>النقاط<input name="points" type="number" min="0" step="1" defaultValue="0" required /></label>
+                </div>
+                <label>الجائزة<input name="prize" maxLength={120} placeholder="اختياري" /></label>
+                <label>ملاحظات النتيجة<textarea name="result_notes" maxLength={1000} rows={2} /></label>
+                <button className="dashboard-primary admin-submit-button" type="submit" disabled={savingResult || !participants.length}>{savingResult ? "جارٍ الحفظ..." : "حفظ النتيجة"}</button>
+              </form>
+              <form className="admin-create-form admin-tournament-update-form" onSubmit={publishTournamentUpdate}>
+                <strong className="admin-form-subheading">نشر تحديث</strong>
+                <label>العنوان<input name="title" required maxLength={120} /></label>
+                <label>النص<textarea name="body" required maxLength={2000} rows={3} /></label>
+                <button className="dashboard-secondary-action admin-submit-button" type="submit" disabled={savingUpdate || !selectedTournamentId}>{savingUpdate ? "جارٍ النشر..." : "نشر التحديث"}</button>
+              </form>
+            </section>
+
+            <section className="dashboard-panel admin-content-panel" id="content">
+              <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">مكتبة المحتوى</span><h2>إدارة الأخبار والمقالات</h2><p>أنشئ محتوى جديدًا كمسودة أو انشره مباشرة.</p></div><Plus size={18} className="dashboard-heading-icon" /></div>
+              <form className="admin-create-form" onSubmit={createArticle}>
+                <label>عنوان المقال<input name="title" required maxLength={160} /></label>
+                <label>الرابط المختصر<input name="slug" required maxLength={160} dir="ltr" placeholder="grandx-community-news" /></label>
+                <div className="admin-form-row">
+                  <label>التصنيف<input name="category" maxLength={60} defaultValue="أخبار" /></label>
+                  <label>الحالة<select name="status"><option value="draft">مسودة</option><option value="published">منشور</option></select></label>
+                </div>
+                <label>رابط صورة الغلاف<input name="cover_image" type="url" /></label>
+                <label>نص المقال<textarea name="body" required maxLength={30000} rows={7} /></label>
+                <button className="dashboard-primary admin-submit-button" type="submit" disabled={savingArticle}>{savingArticle ? "جارٍ الحفظ..." : "حفظ المقال"}</button>
+              </form>
+              <div className="admin-content-list">
+                {articles.length ? articles.map((article) => <article key={article.id}><Link href={article.status === "published" ? `/news/${encodeURIComponent(article.slug)}` : "#content"}>{article.title}</Link><small>{article.status === "published" ? "منشور" : article.status === "draft" ? "مسودة" : "مؤرشف"}</small></article>) : <div className="dashboard-empty-compact">لا توجد مقالات بعد.</div>}
+              </div>
+            </section>
+
+            <section className="dashboard-panel admin-reports-panel" id="reports">
+              <div className="dashboard-panel-heading"><div><span className="dashboard-kicker">سلامة المجتمع</span><h2>البلاغات</h2><p>راجع البلاغات وحدث حالة معالجتها.</p></div><Shield size={18} className="dashboard-heading-icon" /></div>
+              <div className="admin-report-list">
+                {reports.length ? reports.map((report) => <article className="admin-report-row" key={report.id}>
+                  <span><strong>{report.target_type} · {report.reason}</strong><small>{report.details || "لا توجد تفاصيل إضافية."} · {formatAdminDate(report.created_at)}</small></span>
+                  <label className="admin-status-select"><select value={report.status} onChange={(event) => void updateReport(report, event.currentTarget.value as "reviewing" | "resolved" | "dismissed")} disabled={updatingReportId === report.id} aria-label={`حالة البلاغ ${report.id}`}><option value="open">مفتوح</option><option value="reviewing">قيد المراجعة</option><option value="resolved">تم الحل</option><option value="dismissed">مرفوض</option></select><ChevronDown size={12} /></label>
+                </article>) : <div className="dashboard-empty-compact">لا توجد بلاغات حاليًا.</div>}
+              </div>
             </section>
           </div>
         </div>

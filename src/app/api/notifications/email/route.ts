@@ -4,6 +4,7 @@ import type { Database } from "@/lib/database.types";
 type EmailRequest =
   | { action: "test" }
   | { action: "tournament_registration"; tournamentId: number }
+  | { action: "tournament_registration_status"; registrationId: number }
   | { action: "broadcast"; subject: string; text: string };
 
 type ResendResult = {
@@ -83,7 +84,7 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return jsonError("صيغة الطلب غير صالحة.", 400);
   }
-  if (!payload || typeof payload !== "object" || !["test", "tournament_registration", "broadcast"].includes(payload.action)) {
+  if (!payload || typeof payload !== "object" || !["test", "tournament_registration", "tournament_registration_status", "broadcast"].includes(payload.action)) {
     return jsonError("نوع إشعار البريد غير معروف.", 400);
   }
 
@@ -98,6 +99,50 @@ export async function POST(request: Request): Promise<Response> {
   if (!userEmail) return jsonError("لا يوجد بريد مرتبط بهذا الحساب.", 401);
 
   try {
+    if (payload.action === "tournament_registration_status") {
+      if (!Number.isSafeInteger(payload.registrationId) || payload.registrationId < 1) {
+        return jsonError("رقم التسجيل غير صالح.", 400);
+      }
+      const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      if (!serviceRoleKey) return jsonError("إشعارات حالة التسجيل غير مهيأة على الخادم.", 503);
+      const serviceClient = createClient<Database>(url, serviceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const { data: registration, error: registrationError } = await serviceClient.from("tournament_registrations")
+        .select("id,user_id,tournament_id,status")
+        .eq("id", payload.registrationId)
+        .maybeSingle();
+      if (registrationError) throw registrationError;
+      if (!registration) return jsonError("التسجيل غير موجود.", 404);
+      if (!["approved", "rejected", "waitlisted"].includes(registration.status)) {
+        return jsonError("يجب مراجعة التسجيل قبل إرسال إشعار الحالة.", 409);
+      }
+      const { data: canManage, error: permissionError } = await userClient.rpc("can_manage_tournament", {
+        p_tournament_id: registration.tournament_id,
+      });
+      if (permissionError) throw permissionError;
+      if (!canManage) return jsonError("ليس لديك صلاحية إدارة هذه البطولة.", 403);
+      const [{ data: preferences, error: preferencesError }, { data: tournament, error: tournamentError }, { data: recipientData, error: recipientError }] = await Promise.all([
+        serviceClient.from("notification_preferences").select("email_enabled,tournament_updates").eq("user_id", registration.user_id).maybeSingle(),
+        serviceClient.from("tournaments").select("name,starts_at").eq("id", registration.tournament_id).maybeSingle(),
+        serviceClient.auth.admin.getUserById(registration.user_id),
+      ]);
+      if (preferencesError) throw preferencesError;
+      if (tournamentError) throw tournamentError;
+      if (recipientError) throw recipientError;
+      if (!preferences?.email_enabled || !preferences.tournament_updates) {
+        return Response.json({ skipped: true, reason: "email_disabled" });
+      }
+      if (!tournament || !recipientData.user.email) return jsonError("تعذر العثور على بريد اللاعب أو بيانات البطولة.", 404);
+      const statusText = registration.status === "approved" ? "تم قبول طلبك" : registration.status === "waitlisted" ? "أُضيف طلبك إلى قائمة الانتظار" : "تعذر قبول طلبك";
+      await sendEmail({
+        to: recipientData.user.email,
+        subject: `تحديث تسجيلك في ${tournament.name}`,
+        text: `مرحبًا ${recipientData.user.user_metadata.display_name ?? ""}،\n\n${statusText} في بطولة ${tournament.name}.\nموعد البداية: ${new Intl.DateTimeFormat("ar-PS", { dateStyle: "long", timeStyle: "short" }).format(new Date(tournament.starts_at))}.\n\nفريق GrandX`,
+      });
+      return Response.json({ sent: true });
+    }
+
     if (payload.action === "test" || payload.action === "tournament_registration") {
       if (payload.action === "tournament_registration" && (!Number.isSafeInteger(payload.tournamentId) || payload.tournamentId < 1)) {
         return jsonError("رقم البطولة غير صالح.", 400);
@@ -123,15 +168,16 @@ export async function POST(request: Request): Promise<Response> {
       if (!preferences.tournament_updates) return Response.json({ skipped: true, reason: "tournament_updates_disabled" });
       const [{ data: tournament, error: tournamentError }, { data: registration, error: registrationError }] = await Promise.all([
         userClient.from("tournaments").select("id,name,starts_at").eq("id", payload.tournamentId).maybeSingle(),
-        userClient.from("tournament_registrations").select("id").eq("tournament_id", payload.tournamentId).eq("user_id", user.id).maybeSingle(),
+        userClient.from("tournament_registrations").select("id,status").eq("tournament_id", payload.tournamentId).eq("user_id", user.id).maybeSingle(),
       ]);
       if (tournamentError) throw tournamentError;
       if (registrationError) throw registrationError;
       if (!tournament || !registration) return jsonError("لم نتمكن من تأكيد تسجيلك في هذه البطولة.", 404);
+      const isApproved = registration.status === "approved";
       await sendEmail({
         to: userEmail,
-        subject: `تأكيد تسجيلك في ${tournament.name}`,
-        text: `مرحبًا ${user.user_metadata.display_name ?? ""}،\n\nتم تأكيد تسجيلك في بطولة ${tournament.name}.\nموعد البداية: ${new Intl.DateTimeFormat("ar-PS", { dateStyle: "long", timeStyle: "short" }).format(new Date(tournament.starts_at))}.\n\nنتمنى لك التوفيق!\nفريق GrandX`,
+        subject: `${isApproved ? "تأكيد تسجيلك" : "استلام طلبك"} في ${tournament.name}`,
+        text: `مرحبًا ${user.user_metadata.display_name ?? ""}،\n\n${isApproved ? "تم قبول تسجيلك" : "استلمنا طلب تسجيلك وهو قيد مراجعة المنظم"} في بطولة ${tournament.name}.\nموعد البداية: ${new Intl.DateTimeFormat("ar-PS", { dateStyle: "long", timeStyle: "short" }).format(new Date(tournament.starts_at))}.\n\nنتمنى لك التوفيق!\nفريق GrandX`,
       });
       return Response.json({ sent: true });
     }
